@@ -24,7 +24,7 @@ export interface Revision {
   id: string; seq: number; author: string; at: number; endAt: number; by: string; edits: number; changed: string[];
   snapshot: { title: string; templateId: string; templateVersion: number; values: Record<string, string>; status: EntryStatus };
 }
-export interface DirUser { id: string; name: string; role: Role; status: string; email?: string; initial_scopes?: string; created_at?: number }
+export interface DirUser { id: string; name: string; role: Role; status: string; email?: string; initial_scopes?: string; device_label?: string; created_at?: number }
 export interface DirKey {
   id: string; user_id: string; public_jwk: string; cert: string; issuer_key_id: string; label?: string; is_recovery: number;
   status: string; first_ip?: string; last_ip?: string; created_at?: number; last_seen?: number; blocked_at?: number; verified?: boolean;

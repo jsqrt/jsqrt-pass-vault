@@ -283,6 +283,8 @@ await step('invited person registers through the link', async () => {
   await bob.goto(inviteLink);
   await bob.getByRole('heading', { name: 'Join Acme' }).waitFor();
   await label(bob, 'Your full name').fill('Bob B.');
+  ok(await bob.getByRole('button', { name: 'Register' }).isDisabled(), 'Register waits for a device name');
+  await label(bob, 'Device name').fill('Bob laptop');
   await bob.getByRole('button', { name: 'Register' }).click();
   await bob.getByText("You're registered").waitFor();
 });
@@ -290,8 +292,10 @@ await step('owner generates a key file for the new member', async () => {
   await page.reload();
   await unlockWith(page, acme.owner);
   await hash(page, '#/members');
+  await page.getByText('registered on “Bob laptop”').waitFor();
   await page.getByRole('button', { name: 'Generate key' }).click();
-  await label(page, 'Device name').fill('Bob laptop');
+  ok((await page.getByLabel('Device name').count()) === 0, 'the owner does not name the member\'s device');
+  await page.locator('.modal').getByText('Bob laptop').waitFor();
   bobKey = await save(page, () => page.getByRole('button', { name: 'Generate and download' }).click());
   await page.getByRole('button', { name: 'Done' }).click();
   await page.locator('.list-row', { hasText: 'Bob B.' }).waitFor();

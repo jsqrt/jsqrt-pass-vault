@@ -113,13 +113,14 @@ const token = inv.link.split('/').pop();
 api.setIdentity(null);
 const chk = await api.call('GET', `/api/invite/check?t=${token}`, undefined, { auth: false });
 ok(chk.valid && chk.email === 'bob@example.com', 'invite link validates');
-await api.call('POST', '/api/invite/redeem', { token, name: 'Bob M.' }, { auth: false });
+await api.call('POST', '/api/invite/redeem', { token, name: 'Bob M.', device: 'Bob laptop' }, { auth: false });
 await rejects(api.call('POST', '/api/invite/redeem', { token, name: 'Eve' }, { auth: false }), 'invite link is single-use', /invalid|used/i);
 gv = await as(ownerKf);
 await gv.loadDirectory();
 const bobUser = gv.directory.users.find((u) => u.email === 'bob@example.com')!;
 ok(bobUser.status === 'pending_key', 'registered user waits for a key');
-const bobKf = await gv.generateKey(bobUser, 'Bob laptop');
+ok(bobUser.device_label === 'Bob laptop', 'the device name comes from the person who registered');
+const bobKf = await gv.generateKey(bobUser, bobUser.device_label!);
 ok(!JSON.stringify(await api.call('GET', '/api/directory')).includes('"d"'), 'server never receives private key material');
 
 // ---- Bob

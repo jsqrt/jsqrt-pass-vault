@@ -148,18 +148,28 @@ async function verifyCert(c: Ctx, cert: string, userId: string, keyId: string, r
 
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
-async function sendInviteEmail(env: Env, to: string, link: string, inviter: string, workspace: string) {
-  if (!env.RESEND_API_KEY) return false;
+/** Returns null when the email went out, otherwise why it did not (shown to the owner next to the manual link). */
+async function sendInviteEmail(env: Env, to: string, link: string, inviter: string, workspace: string): Promise<string | null> {
+  if (!env.RESEND_API_KEY) return 'Email sending is not configured on this server.';
   const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#0D0D0D;line-height:1.6">
 <p>${escHtml(inviter)} invited you to the Vault workspace “${escHtml(workspace)}”.</p>
 <p><a href="${link}" style="display:inline-block;background:#0D0D0D;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none">Accept invite</a></p>
 <p style="color:#6B6B6B;font-size:13px">The link works once and expires in 24 hours. After you register, the workspace owner will hand you your key file directly.</p></div>`;
-  const r = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject: `Your invite to ${workspace.replace(/[\r\n]+/g, ' ')} on Vault`, html }),
-  });
-  return r.ok;
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject: `Your invite to ${workspace.replace(/[\r\n]+/g, ' ')} on Vault`, html }),
+    });
+    if (r.ok) return null;
+    let msg = '';
+    try { msg = String((await r.json<any>())?.message ?? ''); } catch { /* not JSON */ }
+    console.error(`Resend refused the invite email: HTTP ${r.status} ${msg}`); // visible in `wrangler tail`
+    return `The email provider refused the message (HTTP ${r.status}${msg ? `: ${msg.slice(0, 200)}` : ''}).`;
+  } catch (e) {
+    console.error('Resend unreachable', e);
+    return 'The email provider could not be reached.';
+  }
 }
 
 // ---------- routes ----------
@@ -228,6 +238,7 @@ route('POST', '/api/invite/redeem', false, async (c) => {
   const b = json(c);
   const name = String(b.name || '').trim().slice(0, 80);
   if (!name) fail(400, 'Name required');
+  const device = String(b.device || '').trim().slice(0, 60);
   const th = await sha256Hex(String(b.token || ''));
   const inv = await c.env.DB.prepare('SELECT * FROM invites WHERE token_hash = ?').bind(th).first<any>();
   if (!inv || inv.used_at || inv.expires_at < now()) fail(410, 'Invite is invalid or expired');
@@ -236,8 +247,8 @@ route('POST', '/api/invite/redeem', false, async (c) => {
   const used = await c.env.DB.prepare('UPDATE invites SET used_at = ? WHERE token_hash = ? AND used_at IS NULL').bind(now(), th).run();
   if (!used.meta.changes) fail(410, 'Invite already used');
   const id = randomId();
-  await c.env.DB.prepare(`INSERT INTO users (id,ws_id,email,name,role,status,initial_scopes,created_at) VALUES (?,?,?,?,?, 'pending_key', ?, ?)`)
-    .bind(id, inv.ws_id, inv.email, name, inv.role, inv.scopes, now()).run();
+  await c.env.DB.prepare(`INSERT INTO users (id,ws_id,email,name,role,status,initial_scopes,device_label,created_at) VALUES (?,?,?,?,?, 'pending_key', ?, ?, ?)`)
+    .bind(id, inv.ws_id, inv.email, name, inv.role, inv.scopes, device, now()).run();
   await c.env.DB.prepare('INSERT INTO audit (ws_id,ts,user_id,key_id,ip,action,target) VALUES (?,?,?,?,?,?,?)').bind(inv.ws_id, now(), id, null, c.ip, 'invite.redeem', inv.email).run();
   return { ok: true };
 });
@@ -353,7 +364,7 @@ route('GET', '/api/nodes/:id/revisions', true, async (c, p) => {
 });
 
 route('GET', '/api/directory', true, async (c) => {
-  const users = await c.env.DB.prepare('SELECT id, email, name, role, status, initial_scopes, created_at FROM users WHERE ws_id = ? ORDER BY created_at').bind(ws(c)).all<any>();
+  const users = await c.env.DB.prepare('SELECT id, email, name, role, status, initial_scopes, device_label, created_at FROM users WHERE ws_id = ? ORDER BY created_at').bind(ws(c)).all<any>();
   const keys = await c.env.DB.prepare(
     'SELECT id, user_id, public_jwk, cert, issuer_key_id, label, is_recovery, status, first_ip, last_ip, created_at, last_seen, blocked_at FROM keys WHERE ws_id = ? ORDER BY created_at').bind(ws(c)).all<any>();
   const showIps = ROLE_RANK[c.me!.role] >= ROLE_RANK.admin;
@@ -467,9 +478,9 @@ route('POST', '/api/invites', true, async (c) => {
     .bind(await sha256Hex(token), ws(c), email, b.role, JSON.stringify(scopes), c.me!.userId, now(), now() + INVITE_TTL_MS).run();
   const link = `${c.env.APP_ORIGIN}/#/invite/${token}`;
   const wsName = (await c.env.DB.prepare('SELECT name FROM workspaces WHERE id=?').bind(ws(c)).first<any>())!.name;
-  const sent = await sendInviteEmail(c.env, email, link, c.me!.name, wsName);
+  const mailError = await sendInviteEmail(c.env, email, link, c.me!.name, wsName);
   await audit(c, 'invite.create', email);
-  return { ok: true, sent, link: sent ? null : link };
+  return { ok: true, sent: !mailError, link: mailError ? link : null, mailError };
 });
 
 route('GET', '/api/invites', true, async (c) => {

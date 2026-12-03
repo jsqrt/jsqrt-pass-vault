@@ -62,7 +62,7 @@ export function Members({ v, refresh }: { v: Vault; refresh: () => Promise<void>
             })}
             {pending.map((u) => (
               <div key={u.id} class="banner soft">
-                <span class="grow"><b style={{ fontWeight: 600 }}>{u.name}</b> <span class="muted">({u.email})</span> registered and is waiting for a key file.</span>
+                <span class="grow"><b style={{ fontWeight: 600 }}>{u.name}</b> <span class="muted">({u.email})</span> registered{u.device_label ? <> on “{u.device_label}”</> : ''} and is waiting for a key file.</span>
                 {v.isOwner && <button class="btn sm primary" onClick={() => setGen(u)}>Generate key</button>}
               </div>
             ))}
@@ -157,18 +157,19 @@ function InviteModal({ v, onClose, onDone }: { v: Vault; onClose: () => void; on
   const [folders, setFolders] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState('');
+  const [why, setWhy] = useState('');
   const ok = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const send = async () => {
     setBusy(true);
     try {
       const r = await v.invite(email.trim(), role, folders);
       onDone();
-      if (r.link) setLink(r.link); else { toast('Invite sent'); onClose(); }
+      if (r.link) { setLink(r.link); setWhy(r.mailError || 'The email was not sent.'); } else { toast('Invite sent'); onClose(); }
     } catch (e) { toast(errMsg(e), true); } finally { setBusy(false); }
   };
   if (link) return (
     <Modal title="Invite created" onClose={onClose}>
-      <span class="small muted">Email sending is not configured, so send this single-use link yourself (valid 24 h):</span>
+      <span class="small muted">{why} Send this single-use link yourself (valid 24 h):</span>
       <input class="input mono small" readOnly value={link} aria-label="Invite link" onFocus={(e) => (e.target as HTMLInputElement).select()} />
       <button class="btn primary" onClick={async () => { await navigator.clipboard.writeText(link); toast('Link copied'); }}>Copy link</button>
     </Modal>
@@ -191,14 +192,16 @@ function InviteModal({ v, onClose, onDone }: { v: Vault; onClose: () => void; on
 }
 
 function GenerateModal({ v, u, onClose, onDone }: { v: Vault; u: DirUser; onClose: () => void; onDone: () => Promise<void> }) {
-  const [label, setLabel] = useState('');
+  // The person names their device when they register; a later extra key gets a numbered name.
+  const had = v.directory.keys.filter((k) => k.user_id === u.id && !k.is_recovery).length;
+  const label = had ? `Device ${had + 1}` : (u.device_label || 'Device');
   const [pass, setPass] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const make = async () => {
     setBusy(true);
     try {
-      const kf = await v.generateKey(u, label.trim() || 'Device', pass || undefined);
+      const kf = await v.generateKey(u, label, pass || undefined);
       downloadKeyFile(kf, `${u.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${kf.keyId.slice(0, 6)}.vaultkey`);
       setDone(true);
       await onDone();
@@ -213,7 +216,7 @@ function GenerateModal({ v, u, onClose, onDone }: { v: Vault; u: DirUser; onClos
         </>
       ) : (
         <>
-          <input class="input" placeholder="Device name, e.g. Work laptop" aria-label="Device name" value={label} onInput={(e) => setLabel((e.target as HTMLInputElement).value)} />
+          <div class="list-row"><span class="small muted">Device</span><b class="grow" style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{label}</b></div>
           {PASSPHRASE_UI && <input class="input" type="password" placeholder="Passphrase (optional)" aria-label="Passphrase" value={pass} onInput={(e) => setPass((e.target as HTMLInputElement).value)} />}
           <span class="small muted" style={{ lineHeight: 1.5 }}>The key is generated in this browser and signed with your owner key. It gets the folders chosen in the invite{v.directory.keys.some((k) => k.user_id === u.id && k.status === 'active') ? ' and everything this person can already open' : ''}.</span>
           <button class="btn primary lg" disabled={busy} onClick={make}>{busy ? <span class="spinner" /> : 'Generate and download'}</button>

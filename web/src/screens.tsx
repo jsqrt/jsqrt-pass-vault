@@ -195,6 +195,7 @@ export function Invite({ token }: { token: string }) {
   const [state, setState] = useState<'check' | 'ok' | 'bad' | 'done'>('check');
   const [info, setInfo] = useState({ email: '', workspace: '' });
   const [name, setName] = useState('');
+  const [device, setDevice] = useState('');
   const [err, setErr] = useState('');
   useEffect(() => {
     call('GET', `/api/invite/check?t=${encodeURIComponent(token)}`, undefined, { auth: false })
@@ -202,7 +203,7 @@ export function Invite({ token }: { token: string }) {
   }, [token]);
   const submit = async () => {
     setErr('');
-    try { await call('POST', '/api/invite/redeem', { token, name }, { auth: false }); setState('done'); history.replaceState(null, '', '/'); }
+    try { await call('POST', '/api/invite/redeem', { token, name, device }, { auth: false }); setState('done'); history.replaceState(null, '', '/'); }
     catch (e) { setErr(errMsg(e)); }
   };
   return (
@@ -215,7 +216,8 @@ export function Invite({ token }: { token: string }) {
           <div class="col gap8" style={{ textAlign: 'center' }}><h1 class="title" style={{ flex: 'none', overflowWrap: 'anywhere' }}>Join {info.workspace}</h1><p class="muted" style={{ margin: 0 }}>Invited as {info.email}</p></div>
           <div class="col gap8" style={{ width: '100%' }}>
             <input class="input" style={{ height: '50px', padding: '0 20px' }} placeholder="Your full name" aria-label="Your full name" value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
-            <button class="btn primary lg" disabled={!name.trim()} onClick={submit}>Register</button>
+            <input class="input" style={{ height: '50px', padding: '0 20px' }} placeholder="This device (e.g. Work laptop)" aria-label="Device name" maxLength={60} value={device} onInput={(e) => setDevice((e.target as HTMLInputElement).value)} />
+            <button class="btn primary lg" disabled={!name.trim() || !device.trim()} onClick={submit}>Register</button>
             {err && <span class="small" style={{ color: 'var(--bad-ink)', textAlign: 'center' }}>{err}</span>}
           </div>
         </>
