@@ -1,0 +1,542 @@
+import { Fragment } from 'preact';
+import { useEffect, useMemo, useState } from 'preact/hooks';
+import { Icon, Menu, Modal, toast, copyText, initials, ago, when, errMsg } from './ui';
+import { totp } from './crypto';
+import type { Vault, Entry, Folder, Field, Revision, StatusState, DirUser } from './vault';
+
+export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'new' | 'edit' } | { page: 'members' } | { page: 'templates' };
+export const go = (hash: string) => { location.hash = hash; };
+const STATUS: Record<StatusState, string> = { ok: 'Up to date', review: 'Needs review', broken: 'Not working' };
+
+// ---------------------------------------------------------------- sidebar
+export function Sidebar({ v, route, refresh, onHide, onLock }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void }) {
+  const [open, setOpen] = useState<Record<string, boolean>>(() => {
+    const o: Record<string, boolean> = {};
+    if (route.page === 'vault' && route.folder) for (const f of v.path(route.folder)) o[f.id] = true;
+    return o;
+  });
+  const [q, setQ] = useState('');
+  const [drop, setDrop] = useState<string | null>(null);
+  const [newFolder, setNewFolder] = useState(false);
+  const cur = route.page === 'vault' ? route.folder : undefined;
+
+  const onDrop = async (target: string | null, e: DragEvent) => {
+    e.preventDefault(); setDrop(null);
+    const data = e.dataTransfer?.getData('text/vault') || '';
+    const [kind, id] = data.split(':');
+    try {
+      if (kind === 'folder') {
+        if (!v.isAdmin) throw new Error('Only admins can move folders.');
+        const f = v.folders.get(id); if (!f || f.parentId === target || f.id === target) return;
+        await v.updateFolder(f, { parentId: target, order: v.children(target).length });
+        toast(`Moved “${f.name}”`);
+      } else if (kind === 'entry' && target) {
+        const en = v.entries.get(id); if (!en || en.folderId === target) return;
+        await v.moveEntry(en, target);
+        toast(`Moved to “${v.folders.get(target)!.name}”`);
+      }
+      await refresh();
+    } catch (err) { toast(errMsg(err), true); }
+  };
+  const dz = (target: string | null) => ({
+    onDragOver: (e: DragEvent) => { e.preventDefault(); setDrop(target ?? '__root'); },
+    onDragLeave: () => setDrop(null),
+    onDrop: (e: DragEvent) => onDrop(target, e),
+  });
+
+  const rows: any[] = [];
+  const walk = (parent: string | null, depth: number) => {
+    for (const f of v.children(parent)) {
+      const kids = v.children(f.id).length > 0;
+      const can = v.canOpen(f.id);
+      rows.push(
+        <div key={f.id} draggable={v.isAdmin} onDragStart={(e) => e.dataTransfer!.setData('text/vault', `folder:${f.id}`)} {...(can ? dz(f.id) : {})}>
+          <button class={`tree-row${cur === f.id ? ' on' : ''}${can ? '' : ' locked'}${drop === f.id ? ' drop' : ''}`} style={{ paddingLeft: `${6 + depth * 14}px` }}
+            onClick={() => { go(`#/f/${f.id}`); if (kids) setOpen({ ...open, [f.id]: true }); }}>
+            <span class={`chev${open[f.id] ? ' open' : ''}`} style={{ visibility: kids ? 'visible' : 'hidden' }}
+              onClick={(e) => { e.stopPropagation(); setOpen({ ...open, [f.id]: !open[f.id] }); }}><Icon n="chev" s={12} w={2.4} /></span>
+            <span class="name">{f.name}</span>
+            {!can && <Icon n="lock" s={13} w={2} />}
+          </button>
+        </div>,
+      );
+      if (kids && open[f.id]) walk(f.id, depth + 1);
+    }
+  };
+  walk(null, 0);
+
+  const results = q.trim() ? [
+    ...[...v.folders.values()].filter((f) => f.name.toLowerCase().includes(q.toLowerCase())).map((f) => ({ key: f.id, label: f.name, sub: 'Folder', href: `#/f/${f.id}` })),
+    ...[...v.entries.values()].filter((e) => e.title.toLowerCase().includes(q.toLowerCase())).map((e) => ({ key: e.id, label: e.title, sub: v.path(e.folderId).map((f) => f.name).join(' / '), href: `#/f/${e.folderId}/e/${e.id}` })),
+  ].slice(0, 30) : null;
+
+  return (
+    <aside class="side" aria-label="Folders">
+      <div class="row" style={{ gap: '4px', padding: '0 2px' }}>
+        <button class="ib" aria-label="Hide folders" onClick={onHide}><Icon n="panel" s={18} /></button>
+        <span class="grow" style={{ fontWeight: 600, fontSize: '15px', paddingLeft: '4px' }}>Vault</span>
+        {v.isAdmin && <button class="ib" aria-label="New folder" title="New folder" onClick={() => setNewFolder(true)}><Icon n="folder" s={17} /></button>}
+        <button class="ib" aria-label="New entry" title="New entry" disabled={!cur || !v.canOpen(cur)} onClick={() => go(`#/f/${cur}/new`)}><Icon n="plus" s={18} /></button>
+      </div>
+      <label class="side-search"><Icon n="search" s={15} w={2} c="#6B6B6B" /><input placeholder="Search" aria-label="Search" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} /></label>
+      {results ? (
+        <div class="tree">
+          {results.length === 0 && <span class="small muted" style={{ padding: '8px 10px' }}>Nothing found</span>}
+          {results.map((r) => (
+            <button key={r.key} class="tree-row" style={{ height: 'auto', padding: '6px 10px', flexDirection: 'column', alignItems: 'flex-start', gap: '1px' }} onClick={() => { go(r.href); setQ(''); }}>
+              <span class="name" style={{ width: '100%' }}>{r.label}</span><span class="small muted">{r.sub}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div class="tree">
+          {rows.length ? rows : <span class="small muted" style={{ padding: '8px 10px' }}>{v.isAdmin ? 'Create your first folder with the folder icon above.' : 'No folders shared with you yet.'}</span>}
+          {v.isAdmin && rows.length > 0 && <div class={`tree-root-drop${drop === '__root' ? ' drop' : ''}`} {...dz(null)}>{drop === '__root' ? 'Move to top level' : ''}</div>}
+        </div>
+      )}
+      <div class="side-foot">
+        {v.isAdmin && <a class="navlink" href="#/templates"><Icon n="template" s={15} />Templates</a>}
+        {v.isAdmin && <a class="navlink" href="#/members"><Icon n="users" s={15} />Members &amp; keys</a>}
+        <button class="navlink" onClick={onLock}><Icon n="lock" s={15} />Lock now</button>
+        <div class="row gap12" style={{ padding: '8px 10px 2px' }}>
+          <span class="avatar dark">{initials(v.me.name)}</span>
+          <span class="col grow small" style={{ lineHeight: 1.3 }}><b style={{ fontWeight: 500, fontSize: '13px' }}>{v.me.name}</b>
+            <span class="muted">{v.me.role[0].toUpperCase() + v.me.role.slice(1)} · key {v.me.keyId.slice(0, 4)}·{v.me.keyId.slice(4, 8)}</span></span>
+        </div>
+      </div>
+      {newFolder && <NameModal title={cur && v.canOpen(cur) ? `New folder in “${v.folders.get(cur)!.name}”` : 'New folder'} onClose={() => setNewFolder(false)}
+        extra={cur && v.canOpen(cur) ? 'Everyone with access to the parent folder will be able to open it.' : 'Only owners can open it until you share it.'}
+        onSave={async (name) => { const id = await v.createFolder(name, cur && v.canOpen(cur) ? cur : null); await refresh(); if (cur) setOpen({ ...open, [cur]: true }); go(`#/f/${id}`); }} />}
+    </aside>
+  );
+}
+
+export function NameModal({ title, initial = '', onSave, onClose, extra, cta = 'Save' }: { title: string; initial?: string; onSave: (s: string) => Promise<void>; onClose: () => void; extra?: string; cta?: string }) {
+  const [s, setS] = useState(initial);
+  const [busy, setBusy] = useState(false);
+  const save = async () => { if (!s.trim()) return; setBusy(true); try { await onSave(s.trim()); onClose(); } catch (e) { toast(errMsg(e), true); } finally { setBusy(false); } };
+  return (
+    <Modal title={title} onClose={onClose}>
+      <input class="input" autoFocus value={s} aria-label="Name" onInput={(e) => setS((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+      {extra && <span class="small muted">{extra}</span>}
+      <div class="row" style={{ justifyContent: 'flex-end' }}><button class="btn ghost" onClick={onClose}>Cancel</button><button class="btn primary" disabled={busy || !s.trim()} onClick={save}>{cta}</button></div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- main area
+export function VaultMain({ v, route, refresh }: { v: Vault; route: Extract<Route, { page: 'vault' }>; refresh: () => Promise<void> }) {
+  const [history, setHistory] = useState(false);
+  const [share, setShare] = useState(false);
+  const folder = route.folder ? v.folders.get(route.folder) : undefined;
+  const entry = route.entry ? v.entries.get(route.entry) : undefined;
+  useEffect(() => { setHistory(false); }, [route.entry]);
+
+  if (!folder) return <Home v={v} />;
+  if (!v.canOpen(folder.id)) return <Locked v={v} f={folder} />;
+  if (route.mode === 'new' || (route.mode === 'edit' && entry)) return <EntryEditor v={v} folder={folder} entry={route.mode === 'edit' ? entry : undefined} refresh={refresh} />;
+
+  return (
+    <>
+      <main class="main" key={`${folder.id}:${entry?.id ?? ''}`}>
+        <Crumbs v={v} folder={folder} />
+        {entry ? <EntryView v={v} e={entry} refresh={refresh} onHistory={() => setHistory(!history)} onShare={() => setShare(true)} />
+          : <FolderHeader v={v} f={folder} refresh={refresh} onShare={() => setShare(true)} />}
+        <FolderList v={v} f={folder} current={entry?.id} />
+      </main>
+      {history && entry && <HistoryDrawer v={v} e={entry} onClose={() => setHistory(false)} />}
+      {share && <ShareModal v={v} f={folder} onClose={() => setShare(false)} refresh={refresh} />}
+    </>
+  );
+}
+
+function Home({ v }: { v: Vault }) {
+  const first = v.children(null).find((f) => v.canOpen(f.id));
+  return (
+    <main class="main">
+      <div class="empty-state" style={{ marginTop: '12vh' }}>
+        <Icon n="shield" s={28} w={1.6} />
+        <b style={{ color: 'var(--ink)', fontSize: '16px' }}>Everything here is decrypted only in this browser</b>
+        <span>Pick a folder on the left{first ? '' : ', or create one'}. The session locks after 5 minutes of inactivity.</span>
+        {first && <button class="btn ghost" onClick={() => go(`#/f/${first.id}`)}>Open “{first.name}”</button>}
+      </div>
+    </main>
+  );
+}
+
+function Crumbs({ v, folder }: { v: Vault; folder: Folder }) {
+  const p = v.path(folder.id);
+  return <nav class="crumbs" aria-label="Breadcrumb">{p.map((f, i) => <span key={f.id} class="row" style={{ gap: '4px' }}>{i > 0 && <span aria-hidden="true">/</span>}<button onClick={() => go(`#/f/${f.id}`)}>{f.name}</button></span>)}</nav>;
+}
+
+function Locked({ v, f }: { v: Vault; f: Folder }) {
+  const [msg, setMsg] = useState('');
+  const [sent, setSent] = useState(false);
+  useEffect(() => { v.requests().then((r) => setSent(r.some((x) => x.scope_id === f.scopeId))).catch(() => {}); }, [f.id]);
+  return (
+    <main class="main">
+      <Crumbs v={v} folder={f} />
+      <div class="empty-state">
+        <Icon n="lock" s={26} />
+        <b style={{ color: 'var(--ink)', fontSize: '16px' }}>You don't have access to “{f.name}”</b>
+        {sent ? <span>Request sent. An admin will review it.</span> : (
+          <>
+            <input class="input" style={{ maxWidth: '420px' }} placeholder="Why do you need access? (optional)" aria-label="Reason" value={msg} onInput={(e) => setMsg((e.target as HTMLInputElement).value)} />
+            <button class="btn primary" onClick={async () => { try { await v.requestAccess(f.id, msg); setSent(true); toast('Access requested'); } catch (e) { toast(errMsg(e), true); } }}>Request access</button>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function FolderHeader({ v, f, refresh, onShare }: { v: Vault; f: Folder; refresh: () => Promise<void>; onShare: () => void }) {
+  const [rename, setRename] = useState(false);
+  const [sub, setSub] = useState(false);
+  return (
+    <div class="row wrap gap12">
+      <h1 class="title">{f.name}</h1>
+      <div class="row" style={{ gap: '2px' }}>
+        <button class="ib" aria-label="New entry" title="New entry" onClick={() => go(`#/f/${f.id}/new`)}><Icon n="plus" s={18} /></button>
+        {v.isAdmin && <button class="ib" aria-label="Share folder" title="Share" onClick={onShare}><Icon n="share" /></button>}
+        {v.isAdmin && <Menu items={[
+          { label: 'New subfolder', onClick: () => setSub(true) },
+          { label: 'Rename', onClick: () => setRename(true) },
+          null,
+          { label: 'Delete folder', bad: true, onClick: async () => { if (!confirm(`Delete “${f.name}”? It must be empty.`)) return; try { await v.deleteFolder(f); await refresh(); go(f.parentId ? `#/f/${f.parentId}` : '#/'); } catch (e) { toast(errMsg(e), true); } } },
+        ]} />}
+      </div>
+      {rename && <NameModal title="Rename folder" initial={f.name} onClose={() => setRename(false)} onSave={async (name) => { await v.updateFolder(f, { name }); await refresh(); }} />}
+      {sub && <NameModal title={`New folder in “${f.name}”`} extra="Everyone with access to this folder will be able to open it." onClose={() => setSub(false)}
+        onSave={async (name) => { const id = await v.createFolder(name, f.id); await refresh(); go(`#/f/${id}`); }} />}
+    </div>
+  );
+}
+
+function FolderList({ v, f, current }: { v: Vault; f: Folder; current?: string }) {
+  const subs = v.children(f.id);
+  const list = v.folderEntries(f.id);
+  return (
+    <div class="col gap4">
+      <div class="row" style={{ justifyContent: 'space-between', padding: '0 4px 6px' }}>
+        <h2 class="sub">{current ? 'In this folder' : `${list.length} ${list.length === 1 ? 'entry' : 'entries'}`}</h2>
+        <button class="ib sm" style={{ border: '1px solid var(--line)', borderRadius: '999px' }} aria-label="New entry in this folder" onClick={() => go(`#/f/${f.id}/new`)}><Icon n="plus" s={15} w={2} /></button>
+      </div>
+      {subs.map((s) => (
+        <button key={s.id} class="erow" onClick={() => go(`#/f/${s.id}`)}>
+          <Icon n={v.canOpen(s.id) ? 'folder' : 'lock'} s={15} c="#6B6B6B" /><span class="grow" style={{ fontWeight: 500 }}>{s.name}</span><span class="meta">Folder</span>
+        </button>
+      ))}
+      {list.map((e) => {
+        const st = v.effectiveStatus(e);
+        return (
+          <button key={e.id} class={`erow${e.id === current ? ' on' : ''}`} draggable onDragStart={(ev) => ev.dataTransfer!.setData('text/vault', `entry:${e.id}`)} onClick={() => go(`#/f/${f.id}/e/${e.id}`)}>
+            <span class={`dot ${st}`} /><span class="grow" style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.title}</span>
+            <span class="meta">{v.templates.get(e.templateId)?.name ?? ''}</span><span class="meta" style={{ width: '96px', textAlign: 'right' }}>{STATUS[st]}</span>
+          </button>
+        );
+      })}
+      {!subs.length && !list.length && <div class="empty-state"><span>This folder is empty.</span><button class="btn primary" onClick={() => go(`#/f/${f.id}/new`)}><Icon n="plus" s={16} w={2} c="#fff" />New entry</button></div>}
+      {list.length > 0 && <span class="small muted" style={{ padding: '6px 4px' }}>Drag an entry onto a folder in the sidebar to move it.</span>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- entry view
+function fieldsFor(v: Vault, e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>) {
+  const tpl = v.template(e.templateId, e.templateVersion);
+  return tpl ? tpl.tv.fields : Object.keys(e.values).map((id) => ({ id, label: id, type: 'text', required: false } as Field));
+}
+
+function Totp({ seed }: { seed: string }) {
+  const [code, setCode] = useState('······');
+  const [left, setLeft] = useState(30);
+  useEffect(() => {
+    const tick = async () => { setLeft(30 - Math.floor(Date.now() / 1000) % 30); try { setCode(await totp(seed)); } catch { setCode('invalid'); } };
+    tick(); const t = setInterval(tick, 1000); return () => clearInterval(t);
+  }, [seed]);
+  return <span>{code.slice(0, 3)} {code.slice(3)} <span class="muted small">· {left}s</span></span>;
+}
+
+function EntryView({ v, e, refresh, onHistory, onShare }: { v: Vault; e: Entry; refresh: () => Promise<void>; onHistory: () => void; onShare: () => void }) {
+  const [reveal, setReveal] = useState<Record<string, boolean>>({});
+  const fields = fieldsFor(v, e);
+  const st = v.effectiveStatus(e);
+  const latest = v.template(e.templateId);
+  const tname = latest?.t.name ?? 'Unknown template';
+  const outdated = latest && latest.tv.v > e.templateVersion;
+
+  const copyAll = () => {
+    const lines = [e.title, ...fields.filter((f) => e.values[f.id]).map((f) => `${f.label}: ${e.values[f.id]}`)];
+    copyText(lines.join('\n'), `${fields.filter((f) => e.values[f.id]).length} fields`);
+  };
+  const setStatus = async (state: StatusState) => {
+    try { await v.saveEntry({ ...e, status: { state, by: v.me.userId, at: Date.now() } }, [`status:${state}`]); await refresh(); toast(state === 'ok' ? 'Marked as up to date' : 'Reported as not working'); }
+    catch (err) { toast(errMsg(err), true); }
+  };
+  const statusNote = e.status.state === 'broken' ? `Reported by ${v.userName(e.status.by)} ${ago(e.status.at)}`
+    : st === 'review' ? `Not checked for ${Math.floor((Date.now() - e.status.at) / 86400000)} days` : `Checked by ${v.userName(e.status.by)} ${ago(e.status.at)}`;
+
+  return (
+    <div class="col gap12">
+      <div class="row wrap gap12">
+        <h1 class="title">{e.title}</h1>
+        <div class="row" style={{ gap: '2px' }}>
+          <button class="btn" style={{ padding: '0 12px' }} onClick={copyAll}><Icon n="copy" s={16} />Copy all</button>
+          <button class="ib" aria-label="Edit" title="Edit" onClick={() => go(`#/f/${e.folderId}/e/${e.id}/edit`)}><Icon n="edit" /></button>
+          <button class="ib" aria-label="Edit history" title="History" onClick={onHistory}><Icon n="history" /></button>
+          {v.isAdmin && <button class="ib" aria-label="Share folder" title="Share folder" onClick={onShare}><Icon n="share" /></button>}
+          <Menu items={[
+            { label: 'Mark as up to date', onClick: () => setStatus('ok') },
+            { label: 'Report as not working', onClick: () => setStatus('broken') },
+            null,
+            { label: 'Delete entry', bad: true, onClick: async () => { if (!confirm(`Delete “${e.title}”?`)) return; try { await v.deleteEntry(e); await refresh(); go(`#/f/${e.folderId}`); } catch (err) { toast(errMsg(err), true); } } },
+          ]} />
+        </div>
+      </div>
+      <div class="row wrap small muted" style={{ gap: '8px' }}>
+        <span class={`chip ${st}`}><span class={`dot ${st}`} style={{ width: '6px', height: '6px' }} />{STATUS[st]}</span>
+        <span>{tname}</span><span aria-hidden="true">·</span><span>{statusNote}</span>
+        {outdated && <><span aria-hidden="true">·</span><button class="small" style={{ textDecoration: 'underline', color: 'var(--ink2)' }} onClick={() => go(`#/f/${e.folderId}/e/${e.id}/edit`)}>Template updated to v{latest!.tv.v} — review fields</button></>}
+      </div>
+      <div class="card" style={{ marginTop: '12px' }}>
+        {fields.map((f) => {
+          const val = e.values[f.id] ?? '';
+          const secret = f.type === 'secret';
+          const shown = !secret || reveal[f.id];
+          return (
+            <div class="frow" key={f.id}>
+              <span class="lab">{f.label}</span>
+              {!val ? <span class="val empty">—</span>
+                : f.type === 'totp' ? <span class="val"><Totp seed={val} /></span>
+                : f.type === 'url' && /^https?:\/\//i.test(val) ? <a class="val" href={val} target="_blank" rel="noopener noreferrer">{val}</a>
+                : <span class={`val${f.type === 'multiline' ? ' plain' : ''}${shown ? '' : ' blur'}`}>{shown ? val : '•'.repeat(Math.min(Math.max(val.length, 8), 24))}</span>}
+              <span class="act">
+                {secret && val && <button class="ib sm" aria-label={reveal[f.id] ? 'Hide' : 'Reveal'} onClick={() => setReveal({ ...reveal, [f.id]: !reveal[f.id] })}><Icon n={reveal[f.id] ? 'eyeoff' : 'eye'} s={16} /></button>}
+                {val && <button class="ib sm" aria-label={`Copy ${f.label}`} onClick={async () => copyText(f.type === 'totp' ? await totp(val) : val, f.label)}><Icon n="copy" s={15} /></button>}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- editor
+function genPassword(n = 20) {
+  const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#$%&*+-=?@^_';
+  const r = crypto.getRandomValues(new Uint32Array(n));
+  return Array.from(r, (x) => a[x % a.length]).join('');
+}
+
+function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; entry?: Entry; refresh: () => Promise<void> }) {
+  const templates = [...v.templates.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const [tid, setTid] = useState(entry?.templateId ?? templates[0]?.id ?? '');
+  const tpl = v.template(tid);
+  const [title, setTitle] = useState(entry?.title ?? '');
+  const [values, setValues] = useState<Record<string, string>>(entry?.values ?? {});
+  const [show, setShow] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState(false);
+  if (!tpl) return <main class="main"><div class="empty-state">Create a template first (Templates in the sidebar).</div></main>;
+  const fields = tpl.tv.fields;
+  const missing = fields.filter((f) => f.required && !(values[f.id] ?? '').trim());
+  const oldFields = entry ? fieldsFor(v, entry) : [];
+  const dropped = entry ? oldFields.filter((f) => !fields.some((x) => x.id === f.id) && entry.values[f.id]) : [];
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const changed: string[] = [];
+      if (entry && entry.title !== title) changed.push('Title');
+      for (const f of fields) if ((entry?.values[f.id] ?? '') !== (values[f.id] ?? '')) changed.push(f.label);
+      if (entry && entry.templateVersion !== tpl.tv.v) changed.push(`template v${tpl.tv.v}`);
+      if (entry && !changed.length) { go(`#/f/${folder.id}/e/${entry.id}`); return; }
+      const clean = Object.fromEntries(Object.entries(values).filter(([, x]) => x !== ''));
+      const id = await v.saveEntry({
+        id: entry?.id ?? '', folderId: folder.id, title: title.trim(), templateId: tid, templateVersion: tpl.tv.v, values: clean,
+        status: entry?.status ?? { state: 'ok', by: v.me.userId, at: Date.now() }, order: entry?.order ?? v.folderEntries(folder.id).length,
+      }, changed);
+      await refresh();
+      toast(entry ? 'Saved' : 'Entry created');
+      go(`#/f/${folder.id}/e/${id}`);
+    } catch (e) { toast(errMsg(e), true); } finally { setBusy(false); }
+  };
+
+  return (
+    <main class="main">
+      <Crumbs v={v} folder={folder} />
+      <div class="col gap12">
+        <input class="input" style={{ height: '52px', fontSize: '22px', fontWeight: 600, border: 0, padding: 0, borderRadius: 0 }} autoFocus={!entry}
+          placeholder="Entry name, e.g. Production FTP" aria-label="Entry name" value={title} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} />
+        {!entry ? (
+          <div class="row wrap gap8">{templates.map((t) => <button key={t.id} class={`btn sm ${t.id === tid ? 'primary' : 'ghost'}`} onClick={() => setTid(t.id)}>{t.name}</button>)}</div>
+        ) : <span class="small muted">{tpl.t.name} · v{tpl.tv.v}{entry.templateVersion !== tpl.tv.v ? ` (was v${entry.templateVersion})` : ''}</span>}
+      </div>
+      <div class="card" style={{ padding: '10px 14px' }}>
+        {fields.map((f) => (
+          <div key={f.id} class="col gap4" style={{ padding: '8px 0' }}>
+            <span class="small muted">{f.label}{f.required ? ' *' : ''}</span>
+            {f.type === 'multiline' ? (
+              <textarea class="input" value={values[f.id] ?? ''} aria-label={f.label} onInput={(e) => setValues({ ...values, [f.id]: (e.target as HTMLTextAreaElement).value })} />
+            ) : (
+              <div class="row gap8">
+                <input class={`input sq${['secret', 'host', 'port', 'totp'].includes(f.type) ? ' mono' : ''}`} aria-label={f.label} autoComplete="off" spellcheck={false}
+                  type={(f.type === 'secret' && !show[f.id] ? 'password' : f.type === 'port' ? 'number' : 'text') as any}
+                  placeholder={f.type === 'totp' ? 'Base32 seed' : ''} value={values[f.id] ?? ''} onInput={(e) => setValues({ ...values, [f.id]: (e.target as HTMLInputElement).value })} />
+                {f.type === 'secret' && <>
+                  <button class="ib" aria-label={show[f.id] ? 'Hide' : 'Show'} onClick={() => setShow({ ...show, [f.id]: !show[f.id] })}><Icon n={show[f.id] ? 'eyeoff' : 'eye'} s={16} /></button>
+                  <button class="ib" aria-label="Generate password" title="Generate" onClick={() => { setValues({ ...values, [f.id]: genPassword() }); setShow({ ...show, [f.id]: true }); }}><Icon n="refresh" s={16} /></button>
+                </>}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {dropped.length > 0 && <div class="banner warn">Fields no longer in the template: {dropped.map((f) => f.label).join(', ')}. Their values stay readable in history.</div>}
+      <div class="row" style={{ justifyContent: 'flex-end' }}>
+        <button class="btn ghost" onClick={() => go(entry ? `#/f/${folder.id}/e/${entry.id}` : `#/f/${folder.id}`)}>Cancel</button>
+        <button class="btn primary" disabled={busy || !title.trim() || missing.length > 0} title={missing.length ? `Required: ${missing.map((f) => f.label).join(', ')}` : ''} onClick={save}>{busy ? <span class="spinner" /> : entry ? 'Save' : 'Create entry'}</button>
+      </div>
+    </main>
+  );
+}
+
+// ---------------------------------------------------------------- history
+type HItem = { kind: 'rev'; at: number; r: Revision } | { kind: 'tpl'; at: number; text: string; v: number };
+
+function tplDiff(a: Field[], b: Field[]) {
+  const out: string[] = [];
+  for (const f of b) { const o = a.find((x) => x.id === f.id); if (!o) out.push(`added “${f.label}”`); else { if (o.label !== f.label) out.push(`renamed “${o.label}” → “${f.label}”`); if (o.type !== f.type) out.push(`“${f.label}” is now ${f.type}`); } }
+  for (const o of a) if (!b.some((x) => x.id === o.id)) out.push(`removed “${o.label}”`);
+  return out.join(', ') || 'reordered fields';
+}
+
+function HistoryDrawer({ v, e, onClose }: { v: Vault; e: Entry; onClose: () => void }) {
+  const [revs, setRevs] = useState<Revision[] | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  useEffect(() => { v.revisions(e.id).then(setRevs).catch((err) => { toast(errMsg(err), true); setRevs([]); }); }, [e.id, e.ver]);
+  const items = useMemo<HItem[]>(() => {
+    if (!revs) return [];
+    const t = v.templates.get(e.templateId);
+    const its: HItem[] = revs.map((r) => ({ kind: 'rev', at: r.endAt, r }));
+    if (t) for (let i = 1; i < t.versions.length; i++) {
+      const tv = t.versions[i];
+      if (tv.at > e.createdAt) its.push({ kind: 'tpl', at: tv.at, v: tv.v, text: `${t.name} v${tv.v - 1} → v${tv.v}: ${tplDiff(t.versions[i - 1].fields, tv.fields)}` });
+    }
+    return its.sort((a, b) => b.at - a.at);
+  }, [revs]);
+
+  return (
+    <aside class="drawer" aria-label="History">
+      <div class="row" style={{ padding: '14px 14px 10px 20px' }}><b class="grow" style={{ fontWeight: 600 }}>History</b><button class="ib" aria-label="Close history" onClick={onClose}><Icon n="close" s={16} w={2} /></button></div>
+      <div class="drawer-body">
+        {!revs && <div class="row" style={{ padding: '20px' }}><span class="spinner" /></div>}
+        {items.map((it, i) => it.kind === 'tpl' ? (
+          <div key={`t${it.v}`} class="hist-item" style={{ animationDelay: `${i * 30}ms` }}>
+            <span class="hist-badge sys">T</span>
+            <span class="col gap4 grow"><span><b style={{ fontWeight: 600 }}>Template changed</b> <span class="muted">{when(it.at)}</span></span><span style={{ color: 'var(--ink2)' }}>{it.text}</span></span>
+          </div>
+        ) : (
+          <div key={it.r.id} class="col">
+            <button class={`hist-item${openId === it.r.id ? ' on' : ''}`} style={{ animationDelay: `${i * 30}ms` }} onClick={() => setOpenId(openId === it.r.id ? null : it.r.id)}>
+              <span class="hist-badge">{initials(v.userName(it.r.by))}</span>
+              <span class="col gap4 grow">
+                <span><b style={{ fontWeight: 600 }}>{v.userName(it.r.by)}</b> <span class="muted">{it.r.endAt - it.r.at > 60000 ? `${when(it.r.at)}–${new Date(it.r.endAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : when(it.r.at)}</span></span>
+                <span style={{ color: 'var(--ink2)' }}>{describe(it.r)}</span>
+              </span>
+            </button>
+            {openId === it.r.id && <Snapshot v={v} r={it.r} />}
+          </div>
+        ))}
+        <p class="small muted" style={{ margin: '10px', lineHeight: 1.5 }}>Edits by one person within 30 minutes are merged. Each revision is shown with the template version it was saved with.</p>
+      </div>
+    </aside>
+  );
+}
+function describe(r: Revision) {
+  if (r.changed.includes('created')) return `Created${r.edits > 1 ? ` · ${r.edits} edits` : ''}`;
+  const st = r.changed.filter((c) => c.startsWith('status:')).map((c) => (c === 'status:ok' ? 'marked up to date' : 'reported not working'));
+  const fields = r.changed.filter((c) => !c.startsWith('status:'));
+  const parts = [fields.length ? `Changed ${fields.join(', ')}` : '', ...st].filter(Boolean);
+  return `${parts.join(' · ') || 'Saved'}${r.edits > 1 ? ` · ${r.edits} edits` : ''}`;
+}
+function Snapshot({ v, r }: { v: Vault; r: Revision }) {
+  const s = r.snapshot;
+  const fields = fieldsFor(v, s);
+  const extra = Object.keys(s.values).filter((k) => !fields.some((f) => f.id === k));
+  const [show, setShow] = useState(false);
+  return (
+    <div class="anim-in" style={{ margin: '0 10px 10px 50px', padding: '12px', borderRadius: '12px', border: '1px solid var(--line)' }}>
+      <div class="row" style={{ marginBottom: '8px' }}><span class="small muted grow">Template v{s.templateVersion} · {s.title}</span>
+        <button class="btn sm ghost" onClick={() => setShow(!show)}>{show ? 'Hide secrets' : 'Show secrets'}</button></div>
+      <div class="kv">
+        {fields.map((f) => <Fragment key={f.id}><span class="k">{f.label}</span><span class="v">{s.values[f.id] ? (f.type === 'secret' && !show ? '••••••••' : s.values[f.id]) : '—'}</span></Fragment>)}
+        {extra.map((k) => <Fragment key={k}><span class="k gone">removed field</span><span class="v">{show ? s.values[k] : '••••••••'}</span></Fragment>)}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- share
+function ShareModal({ v, f, onClose, refresh }: { v: Vault; f: Folder; onClose: () => void; refresh: () => Promise<void> }) {
+  const [list, setList] = useState<{ user: DirUser; inherited: boolean }[] | null>(null);
+  const [reqs, setReqs] = useState<Awaited<ReturnType<Vault['requests']>>>([]);
+  const [pick, setPick] = useState('');
+  const [email, setEmail] = useState('');
+  const [role, setRole] = useState<'editor' | 'admin'>('editor');
+  const [busy, setBusy] = useState(false);
+  const load = async () => {
+    try { setList(await v.accessList(f.id)); setReqs((await v.requests()).filter((r) => r.scope_id === f.scopeId)); } catch (e) { toast(errMsg(e), true); }
+  };
+  useEffect(() => { load(); }, [f.id]);
+  const has = new Set(list?.map((x) => x.user.id));
+  const candidates = v.directory.users.filter((u) => u.status === 'active' && !has.has(u.id));
+  const run = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); try { await fn(); toast(ok); await load(); await refresh(); } catch (e) { toast(errMsg(e), true); } finally { setBusy(false); } };
+  const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pick === '__email' ? email : '');
+
+  return (
+    <Modal title={`Share “${f.name}”`} onClose={onClose}>
+      <div class="col gap8">
+        <div class="row gap8">
+          <select class="input grow" aria-label="Person" value={pick} onChange={(e) => setPick((e.target as HTMLSelectElement).value)}>
+            <option value="">Add a member…</option>
+            {candidates.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.role}</option>)}
+            {v.isOwner && <option value="__email">Invite someone new by email…</option>}
+          </select>
+          {pick && pick !== '__email' && <button class="btn primary" disabled={busy} onClick={() => run(async () => { await v.grantFolder(f.id, pick); setPick(''); }, 'Access granted')}>Grant</button>}
+        </div>
+        {pick === '__email' && (
+          <div class="row gap8" style={{ padding: '5px 5px 5px 16px', border: '1px solid var(--line2)', borderRadius: '999px' }}>
+            <input class="grow" style={{ border: 0, outline: 0, minWidth: 0 }} placeholder="name@company.com" aria-label="Email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} />
+            <select style={{ border: 0, background: 'transparent', fontSize: '13px' }} aria-label="Role" value={role} onChange={(e) => setRole((e.target as HTMLSelectElement).value as any)}><option value="editor">Editor</option><option value="admin">Admin</option></select>
+            <button class="btn primary sm" style={{ height: '36px' }} disabled={busy || !isEmail} onClick={() => run(async () => {
+              const r = await v.invite(email, role, [f.id]); setEmail(''); setPick('');
+              if (r.link) { await navigator.clipboard.writeText(r.link).catch(() => {}); toast('Email not configured — invite link copied'); }
+            }, 'Invite sent')}>Invite</button>
+          </div>
+        )}
+      </div>
+      <div class="col gap4">
+        <span class="small muted" style={{ padding: '0 2px 4px' }}>People with access</span>
+        {!list && <span class="spinner" />}
+        {list?.map(({ user, inherited }) => (
+          <div key={user.id} class="row gap12" style={{ padding: '6px 2px' }}>
+            <span class="avatar">{initials(user.name)}</span>
+            <span class="col grow small" style={{ lineHeight: 1.35 }}><b style={{ fontWeight: 500, fontSize: '13px' }}>{user.name}</b><span class="muted">{user.role === 'owner' ? 'Workspace owner' : inherited ? 'Inherited from parent folder' : 'Direct access'}</span></span>
+            <span class="small" style={{ color: 'var(--ink2)' }}>{user.role[0].toUpperCase() + user.role.slice(1)}</span>
+            {user.role !== 'owner' && user.id !== v.me.userId && <button class="btn sm ghost" disabled={busy} onClick={() => { if (confirm(`Remove ${user.name}'s access to “${f.name}” and its subfolders? Folder keys should then be rotated within 14 days.`)) run(() => v.revokeFolder(f.id, user.id), 'Access removed'); }}>Remove</button>}
+          </div>
+        ))}
+      </div>
+      {reqs.map((r) => (
+        <div key={r.id} class="banner soft">
+          <span class="grow"><b style={{ fontWeight: 600 }}>{v.userName(r.user_id)}</b> requested access{r.message && <><br /><span class="small muted">“{r.message}”</span></>}</span>
+          <button class="btn sm ghost" disabled={busy} onClick={() => run(() => v.decline(r.id), 'Declined')}>Decline</button>
+          <button class="btn sm primary" disabled={busy} onClick={() => run(() => v.approve(r), 'Access granted')}>Grant</button>
+        </div>
+      ))}
+      <span class="small muted" style={{ lineHeight: 1.5 }}>Access includes all subfolders. New people get a single-use invite link (24 h); after they register, the owner generates their key file and hands it over outside Vault.</span>
+    </Modal>
+  );
+}

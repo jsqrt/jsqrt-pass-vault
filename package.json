@@ -1,0 +1,32 @@
+{
+  "name": "jsqrt-pass-vault",
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "vite build && wrangler dev",
+    "build": "vite build",
+    "typecheck": "tsc -p .",
+    "test:e2e": "tsx test/e2e.ts",
+    "db:migrate:local": "wrangler d1 migrations apply jsqrt-pass-vault --local",
+    "db:migrate": "wrangler d1 migrations apply jsqrt-pass-vault --remote",
+    "deploy": "tsc -p . && vite build && wrangler d1 migrations apply jsqrt-pass-vault --remote && wrangler deploy",
+    "gen:server-key": "node scripts/gen-server-key.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "@preact/preset-vite": "^2.10.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "wrangler": "^4.170.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "preact": "^11.2.0"
+  },
+  "type": "module",
+  "private": true,
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jsqrt-pass-vault",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "pass.jsqrt.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "jsqrt-pass-vault",
+      "database_id": "efc09c0b-f55b-419d-a88e-b747762f80f0",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Per-IP limits, counted per Cloudflare location. RL_SENSITIVE is keyed by IP and path.
+  "ratelimits": [
+    { "name": "RL_GENERAL", "namespace_id": "4101", "simple": { "limit": 600, "period": 60 } },
+    { "name": "RL_SENSITIVE", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
+  ],
+  "vars": {
+    "APP_ORIGIN": "https://pass.jsqrt.com",
+    "MAIL_FROM": "Vault <vault@jsqrt.com>"
+  },
+  "observability": { "enabled": true, "head_sampling_rate": 1 }
+}
