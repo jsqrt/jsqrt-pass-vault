@@ -37,7 +37,7 @@ export function Templates({ v, refresh }: { v: Vault; refresh: () => Promise<voi
         <h1 class="title">Templates</h1>
         <button class="ib" style={{ border: '1px solid var(--line)' }} aria-label="New template" onClick={() => setSel('new')}><Icon n="plus" s={16} w={2} /></button>
       </div>
-      <div class="row" style={{ gap: '6px', overflowX: 'auto', paddingBottom: '2px' }}>
+      <div class="row wrap" style={{ gap: '6px' }}>
         {list.map((x) => <button key={x.id} class={`btn ${x.id === sel ? 'primary' : 'ghost'}`} onClick={() => setSel(x.id)}>{x.name}</button>)}
         {sel === 'new' && <button class="btn primary">New template</button>}
       </div>

@@ -1,5 +1,5 @@
 import { h, type ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 
 const P: Record<string, string> = {
   lock: 'M5 11h14v10H5zM8 11V8a4 4 0 0 1 8 0v3',
@@ -58,20 +58,47 @@ export function Modal({ title, onClose, children, width }: { title: string; onCl
   );
 }
 
+/**
+ * Dropdown menu. It is positioned against the viewport after it renders: right-aligned to its button when there
+ * is room, otherwise left-aligned, always clamped 8 px inside the screen, and opened upwards near the bottom.
+ */
 export function Menu({ items, label = 'More actions' }: { items: ({ label: string; onClick: () => void; bad?: boolean } | null)[]; label?: string }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     const f = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     document.addEventListener('mousedown', f);
-    return () => document.removeEventListener('mousedown', f);
+    document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', f); document.removeEventListener('keydown', k); };
+  }, [open]);
+  useLayoutEffect(() => {
+    if (!open) { setPos(null); return; }
+    const place = () => {
+      if (!btn.current || !menu.current) return;
+      const b = btn.current.getBoundingClientRect(), m = menu.current.getBoundingClientRect();
+      const M = 8, W = document.documentElement.clientWidth, H = window.innerHeight;
+      let left = b.right - m.width;
+      if (left < M) left = b.left;
+      left = Math.max(M, Math.min(left, W - m.width - M));
+      let top = b.bottom + 4;
+      if (top + m.height > H - M && b.top - m.height - 4 >= M) top = b.top - m.height - 4;
+      setPos({ top: Math.max(M, top), left });
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
   }, [open]);
   return (
     <div ref={ref} style={{ position: 'relative' }}>
-      <button class="ib" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}><Icon dots /></button>
+      <button ref={btn} class="ib" aria-label={label} aria-expanded={open} onClick={() => setOpen(!open)}><Icon dots /></button>
       {open && (
-        <div class="menu" role="menu">
+        <div ref={menu} class="menu" role="menu" style={pos ? { top: `${pos.top}px`, left: `${pos.left}px` } : { top: '0', left: '0', visibility: 'hidden' }}>
           {items.map((it, i) => it === null ? <hr key={i} /> : (
             <button key={i} role="menuitem" class={it.bad ? 'bad' : ''} onClick={() => { setOpen(false); it.onClick(); }}>{it.label}</button>
           ))}

@@ -17,6 +17,11 @@ interface WorkspacePrefs { open?: string[]; last?: string }
 interface Prefs {
   side?: boolean;
   lastKeyId?: string;
+  /**
+   * Set once this browser has shown that asking to re-read a remembered file uses up the click without showing
+   * anything (seen in Opera GX). From then on a click goes straight to the file dialog.
+   */
+  noRegrant?: boolean;
   known: KnownKey[];
   ws: Record<string, WorkspacePrefs>;
 }
@@ -38,6 +43,7 @@ function write(p: Prefs) {
 
 export const getPrefs = read;
 export function setSide(side: boolean) { write({ ...read(), side }); }
+export function setNoRegrant() { write({ ...read(), noRegrant: true }); }
 
 export function knownKeys(): KnownKey[] {
   return [...read().known].sort((a, b) => b.lastUsed - a.lastUsed);

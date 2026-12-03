@@ -4,6 +4,7 @@ import { Icon, Menu, Modal, toast, copyText, initials, ago, when, errMsg } from 
 import { totp } from './crypto';
 import type { Vault, Entry, Folder, Field, Revision, StatusState, DirUser } from './vault';
 import { knownKeys, wsPrefs, setWsPrefs } from './prefs';
+import { preloadHandles } from './keystore';
 
 export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'new' | 'edit' } | { page: 'members' } | { page: 'templates' };
 export const go = (hash: string) => { location.hash = hash; };
@@ -13,18 +14,20 @@ const STATUS: Record<StatusState, string> = { ok: 'Up to date', review: 'Needs r
 async function dropInto(v: Vault, target: string | null, e: DragEvent, refresh: () => Promise<void>) {
   e.preventDefault();
   const [kind, id] = (e.dataTransfer?.getData('text/vault') || '').split(':');
+  // The confirmation appears only after the lists show the new place, so nothing moves under the pointer afterwards.
   try {
     if (kind === 'folder') {
       if (!v.isAdmin) throw new Error('Only admins can move folders.');
       const f = v.folders.get(id); if (!f || f.parentId === target || f.id === target) return;
       await v.updateFolder(f, { parentId: target, order: v.children(target).length });
+      await refresh();
       toast(`Moved “${f.name}”`);
     } else if (kind === 'entry' && target) {
       const en = v.entries.get(id); if (!en || en.folderId === target) return;
       await v.moveEntry(en, target);
+      await refresh();
       toast(`Moved to “${v.folders.get(target)!.name}”`);
-    } else return;
-    await refresh();
+    }
   } catch (err) { toast(errMsg(err), true); }
 }
 const startDrag = (e: DragEvent, what: string) => { e.dataTransfer!.setData('text/vault', what); e.dataTransfer!.effectAllowed = 'move'; };
@@ -37,7 +40,7 @@ export function typeTag(v: Vault, e: Pick<Entry, 'templateId'>): string {
 }
 
 // ---------------------------------------------------------------- sidebar
-export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void; onSwitch: (keyId: string) => void }) {
+export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFile }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void; onSwitch: (keyId: string) => void; onOpenFile: () => void }) {
   const [open, setOpenState] = useState<Record<string, boolean>>(() => {
     const o: Record<string, boolean> = {};
     for (const id of wsPrefs(v.workspace.id).open ?? []) if (v.folders.has(id)) o[id] = true;
@@ -46,6 +49,7 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
   });
   const setOpen = (o: Record<string, boolean>) => { setOpenState(o); setWsPrefs(v.workspace.id, { open: Object.keys(o).filter((id) => o[id]) }); };
   const others = knownKeys().filter((k) => k.keyId !== v.me.keyId);
+  useEffect(() => { preloadHandles(others.map((k) => k.keyId)); }, []);
   const [q, setQ] = useState('');
   const [drop, setDrop] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState(false);
@@ -107,7 +111,7 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
         <Menu label="Switch workspace" items={[
           ...others.map((k) => ({ label: `${k.workspaceName} · ${k.role}`, onClick: () => onSwitch(k.keyId) })),
           others.length ? null : undefined,
-          { label: 'Open another key file', onClick: onLock },
+          { label: 'Open another key file', onClick: onOpenFile },
           { label: 'Create a workspace', onClick: () => { go('#/new'); location.reload(); } },
         ].filter((x) => x !== undefined) as any} />
         {v.isAdmin && <button class="ib" aria-label="New folder" title="New folder" onClick={() => setNewFolder(true)}><Icon n="folder" s={17} /></button>}

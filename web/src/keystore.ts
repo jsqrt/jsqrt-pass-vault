@@ -26,22 +26,44 @@ export async function handleFor(keyId: string): Promise<any | null> {
   if (!fsSupported()) return null;
   try { return (await tx('readonly', (s) => s.get(keyId))) ?? null; } catch { return null; }
 }
-export async function saveHandle(keyId: string, handle: any) { try { await tx('readwrite', (s) => s.put(handle, keyId)); } catch { /* ignore */ } }
-export async function forgetHandle(keyId: string) { try { await tx('readwrite', (s) => s.delete(keyId)); } catch { /* ignore */ } }
+export async function saveHandle(keyId: string, handle: any) { cache.set(keyId, handle); try { await tx('readwrite', (s) => s.put(handle, keyId)); } catch { /* ignore */ } }
+export async function forgetHandle(keyId: string) { cache.delete(keyId); try { await tx('readwrite', (s) => s.delete(keyId)); } catch { /* ignore */ } }
 
-export async function pickKeyFile(): Promise<{ text: string; name: string; handle?: any } | null> {
+// Handles loaded ahead of time, so a click can ask for file access at once: browsers only show that prompt
+// while the click is still "fresh", and reading IndexedDB first could take longer than they allow.
+const cache = new Map<string, any>();
+export async function preloadHandles(keyIds: string[]) {
+  for (const id of keyIds) if (!cache.has(id)) cache.set(id, await handleFor(id));
+}
+export const cachedHandle = (keyId: string): any | undefined => cache.get(keyId);
+
+/** The browser refused to open a file dialog because the click that asked for it is no longer "fresh". */
+export class NeedsClick extends Error { constructor() { super('Press the button once more to choose your key file.'); } }
+const activationLost = () => (navigator as any).userActivation ? !(navigator as any).userActivation.isActive : false;
+
+/**
+ * Opens the file dialog. `startIn` is a remembered handle: the dialog then opens in the folder of that file.
+ * Throws NeedsClick instead of failing silently when the browser no longer counts this as a user action.
+ */
+export async function pickKeyFile(startIn?: any): Promise<{ text: string; name: string; handle?: any } | null> {
   if (fsSupported()) {
-    try {
-      const [handle] = await (window as any).showOpenFilePicker({
-        types: [{ description: 'Vault key', accept: { 'application/json': ['.vaultkey', '.json'] } }],
-        excludeAcceptAllOption: false, multiple: false,
-      });
-      const file = await handle.getFile();
-      return { text: await file.text(), name: file.name, handle };
-    } catch (e: any) {
+    const open = (opts: object) => (window as any).showOpenFilePicker({
+      types: [{ description: 'Vault key', accept: { 'application/json': ['.vaultkey', '.json'] } }],
+      excludeAcceptAllOption: false, multiple: false, ...opts,
+    });
+    let handle;
+    try { [handle] = await open(startIn ? { startIn } : {}); }
+    catch (e: any) {
       if (e?.name === 'AbortError') return null;
+      if (e?.name === 'SecurityError' || e?.name === 'NotAllowedError' || activationLost()) throw new NeedsClick();
+      if (!startIn) throw e;
+      try { [handle] = await open({}); } // the remembered location was not accepted: an ordinary dialog
+      catch (e2: any) { if (e2?.name === 'AbortError') return null; throw activationLost() ? new NeedsClick() : e2; }
     }
+    const file = await handle.getFile();
+    return { text: await file.text(), name: file.name, handle };
   }
+  if (activationLost()) throw new NeedsClick(); // input.click() would do nothing, and nothing would ever resolve
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -86,14 +108,14 @@ export class HandleError extends Error {
 }
 
 /**
- * Reads the remembered key file. The permission prompt must be requested directly from a click, so call this
- * first thing in the click handler, with a handle that was loaded beforehand.
+ * Reads the remembered key file. With `ask`, a missing permission is requested — that prompt only appears when
+ * called directly from a click, so call this first thing in the click handler with a preloaded handle.
  */
-export async function readHandle(handle: any): Promise<{ text: string; name: string }> {
+export async function readHandle(handle: any, ask = true): Promise<{ text: string; name: string }> {
   let perm = 'prompt';
   try {
     perm = await handle.queryPermission({ mode: 'read' });
-    if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'read' });
+    if (perm !== 'granted' && ask) perm = await handle.requestPermission({ mode: 'read' });
   } catch { perm = 'denied'; } // e.g. no user activation left, or the browser blocks prompts for this site
   if (perm !== 'granted') throw new HandleError(perm === 'denied' ? 'denied' : 'dismissed');
   try {

@@ -17,7 +17,8 @@ const ok = (cond, msg, detail = '') => {
 const step = async (msg, fn) => {
   try { await fn(); passed++; console.log('✓', msg); }
   catch (e) {
-    failures.push(msg); console.error('✗', msg, '—', String(e.message || e).split('\n')[0]);
+    const lines = String(e.message || e).split('\n');
+    failures.push(msg); console.error('✗', msg, '—', lines[0], (lines.find((l) => l.includes('waiting for')) || '').trim());
     if (process.env.SHOTS && current) await current.screenshot({ path: join(process.env.SHOTS, `fail-${failures.length}.png`) }).catch(() => {});
   }
 };
@@ -25,6 +26,8 @@ const step = async (msg, fn) => {
 const FIREFOX = process.env.PW_BROWSER === 'firefox';
 async function launch() {
   if (FIREFOX) return firefox.launch({ headless: true });
+  // Any other Chromium browser, e.g. PW_EXECUTABLE="%LOCALAPPDATA%\Programs\Opera GX\<version>\opera.exe"
+  if (process.env.PW_EXECUTABLE) return chromium.launch({ executablePath: process.env.PW_EXECUTABLE, headless: !process.env.PW_HEADED, args: ['--no-first-run'] });
   const channels = process.env.PW_CHANNEL ? [process.env.PW_CHANNEL] : ['msedge', 'chrome', 'chromium'];
   for (const channel of channels) {
     try { return await chromium.launch({ channel: channel === 'chromium' ? undefined : channel, headless: true }); } catch { /* try the next one */ }
@@ -59,9 +62,30 @@ const treeRow = (page, name) => page.locator('.tree-row', { has: page.locator('.
 const erow = (page, title) => page.locator('.erow', { hasText: title });
 const hash = (page, h) => page.evaluate((x) => { location.hash = x; }, h);
 
+/** Fails unless the element is entirely inside the viewport: a click alone does not prove the user can see it. */
+async function onScreen(page, locator, what) {
+  await locator.waitFor();
+  // measure where it ends up, not a frame of its entrance animation
+  await locator.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => {}))));
+  const b = await locator.boundingBox();
+  const vp = page.viewportSize();
+  if (!b) throw new Error(`${what}: not rendered`);
+  const out = [];
+  if (b.x < -0.5) out.push(`${Math.round(-b.x)}px off the left`);
+  if (b.y < -0.5) out.push(`${Math.round(-b.y)}px off the top`);
+  if (b.x + b.width > vp.width + 0.5) out.push(`${Math.round(b.x + b.width - vp.width)}px off the right`);
+  if (b.y + b.height > vp.height + 0.5) out.push(`${Math.round(b.y + b.height - vp.height)}px off the bottom`);
+  if (out.length) throw new Error(`${what} is not fully on screen at ${vp.width}×${vp.height}: ${out.join(', ')}`);
+}
+/** Opens a "…" menu inside `scope` and checks that the whole menu is visible. */
+async function openMenu(page, scope, name) {
+  await scope.getByRole('button', { name, exact: true }).first().click();
+  await onScreen(page, page.locator('.menu'), `the “${name}” menu`);
+}
+
 async function createWorkspace(page, ws, name, email) {
   if (await page.locator('.side').isVisible().catch(() => false)) {
-    await page.getByRole('button', { name: 'Switch workspace' }).click();
+    await openMenu(page, page.locator('.side'), 'Switch workspace');
     await page.getByRole('menuitem', { name: 'Create a workspace' }).click();
   } else await page.goto(`${BASE}/#/new`);
   await label(page, 'Workspace name').fill(ws);
@@ -176,10 +200,10 @@ await step('edit the entry and see it in history', async () => {
   await page.getByRole('button', { name: 'Close history' }).click();
 });
 await step('report as not working, then mark up to date', async () => {
-  await page.locator('main').getByRole('button', { name: 'More actions' }).click();
+  await openMenu(page, page.locator('main'), 'More actions');
   await page.getByRole('menuitem', { name: 'Report as not working' }).click();
   await page.locator('.chip.broken', { hasText: 'Not working' }).waitFor();
-  await page.locator('main').getByRole('button', { name: 'More actions' }).click();
+  await openMenu(page, page.locator('main'), 'More actions');
   await page.getByRole('menuitem', { name: 'Mark as up to date' }).click();
   await page.locator('.chip.ok', { hasText: 'Up to date' }).waitFor();
 });
@@ -310,25 +334,31 @@ await step('sidebar state survives a reload', async () => {
   await page.locator('.side').waitFor();
 });
 let other;
-await step('second workspace and the switcher', async () => {
+/** Picks a workspace in the switcher. This browser keeps no file locations, so the file dialog must open in that same click. */
+async function switchVia(page, item, file) {
+  await openMenu(page, page.locator('.side'), 'Switch workspace');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.getByRole('menuitem', { name: item }).click()]);
+  await chooser.setFiles(file);
+}
+await step('second workspace; the switcher asks for the file in the same click and opens the workspace', async () => {
   other = await createWorkspace(page, 'Other Co', 'Alice A.', 'alice@example.com');
   ok((await page.locator('.tree .tree-row').count()) === 0, 'the new workspace starts with no folders');
-  await page.getByRole('button', { name: 'Switch workspace' }).click();
-  await page.getByRole('menuitem', { name: /Acme/ }).click();
-  await page.getByRole('button', { name: 'Unlock Acme' }).waitFor();
-  ok((await page.locator('.keypick[aria-pressed]').count()) === 2, 'unlock screen lists both workspaces');
-  await unlockWith(page, acme.owner);
+  await switchVia(page, /^Acme/, acme.owner);
+  await treeRow(page, 'Alpha').waitFor();
+  ok((await page.getByRole('button', { name: /^Unlock/ }).count()) === 0, 'no unlock screen and no second click on the way');
+});
+await step('"Open another key file" opens that workspace straight away', async () => {
+  await switchVia(page, 'Open another key file', other.owner);
+  await page.locator('.side .name', { hasText: 'Other Co' }).first().waitFor();
+  await switchVia(page, /^Acme/, acme.owner);
   await treeRow(page, 'Alpha').waitFor();
 });
-await step('a key file from another workspace opens that workspace', async () => {
+await step('after a switch the unlock screen lists both workspaces', async () => {
   await page.getByRole('button', { name: 'Lock now' }).click();
-  await page.locator('.keypick[aria-pressed]', { hasText: 'Other Co' }).click();
-  await page.getByRole('button', { name: 'Unlock Other Co' }).waitFor();
-  await unlockWith(page, other.owner);
-  await page.locator('.side .name', { hasText: 'Other Co' }).first().waitFor();
-  await page.getByRole('button', { name: 'Switch workspace' }).click();
-  await page.getByRole('menuitem', { name: /Acme/ }).click();
+  await page.getByRole('button', { name: 'Unlock Acme' }).waitFor();
+  if ((await page.locator('.keypick[aria-pressed]').count()) !== 2) throw new Error('expected two remembered workspaces');
   await unlockWith(page, acme.owner);
+  await treeRow(page, 'Alpha').waitFor();
 });
 
 // ---- remembered key file: unlock without choosing a file (Chromium only: needs the File System Access API)
@@ -336,24 +366,32 @@ if (!FIREFOX) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   // The native save/open dialogs cannot be driven by a test. Handles from the origin-private file system are
   // real FileSystemFileHandle objects (storable, readable without a prompt), so they stand in for a saved file.
+  // The open dialog is counted (sessionStorage survives reloads) and must not be needed once a file is remembered.
   await ctx.addInitScript(() => {
     window.showSaveFilePicker = async (o) => (await navigator.storage.getDirectory()).getFileHandle(o.suggestedName, { create: true });
-    window.showOpenFilePicker = async () => { throw new DOMException('dismissed', 'AbortError'); };
+    window.showOpenFilePicker = async () => { sessionStorage.setItem('pickerCalls', String(+(sessionStorage.getItem('pickerCalls') || 0) + 1)); throw new DOMException('dismissed', 'AbortError'); };
   });
   const auto = await ctx.newPage();
   auto.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
   auto.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
   current = auto;
+  const createSaved = async (p, ws) => {
+    if (await p.locator('.side').isVisible().catch(() => false)) {
+      await openMenu(p, p.locator('.side'), 'Switch workspace');
+      await p.getByRole('menuitem', { name: 'Create a workspace' }).click();
+    } else await p.goto(`${BASE}/#/new`);
+    await label(p, 'Workspace name').fill(ws);
+    await label(p, 'Your name').fill('Carol C.');
+    await label(p, 'Email').fill('carol@example.com');
+    await p.getByRole('button', { name: 'Create workspace and keys' }).click();
+    await p.locator('.keypick', { hasText: '-owner.vaultkey' }).click();
+    await p.locator('.keypick', { hasText: '-recovery.vaultkey' }).click();
+    await p.getByRole('button', { name: `Open ${ws}` }).click();
+    await p.locator('.side .name', { hasText: ws }).first().waitFor();
+  };
+  const pickerCalls = (p) => p.evaluate(() => +(sessionStorage.getItem('pickerCalls') || 0));
   await step('key file saved through the save dialog is remembered: the next visit unlocks by itself', async () => {
-    await auto.goto(`${BASE}/#/new`);
-    await label(auto, 'Workspace name').fill('Auto Co');
-    await label(auto, 'Your name').fill('Carol C.');
-    await label(auto, 'Email').fill('carol@example.com');
-    await auto.getByRole('button', { name: 'Create workspace and keys' }).click();
-    await auto.locator('.keypick', { hasText: '-owner.vaultkey' }).click();
-    await auto.locator('.keypick', { hasText: '-recovery.vaultkey' }).click();
-    await auto.getByRole('button', { name: 'Open Auto Co' }).click();
-    await auto.locator('.side').waitFor();
+    await createSaved(auto, 'Auto Co');
     await auto.goto('about:blank');
     await auto.goto(BASE); // a new visit: no click, no file dialog
     await auto.locator('.side .name', { hasText: 'Auto Co' }).first().waitFor({ timeout: 10000 });
@@ -366,15 +404,111 @@ if (!FIREFOX) {
     await auto.getByRole('button', { name: 'Unlock Auto Co' }).click();
     await auto.locator('.side').waitFor();
   });
+  await step('switching to a workspace with a remembered file takes one click and no file dialog', async () => {
+    await createSaved(auto, 'Auto Two');
+    const before = await pickerCalls(auto);
+    await openMenu(auto, auto.locator('.side'), 'Switch workspace');
+    await auto.getByRole('menuitem', { name: /^Auto Co/ }).click();
+    await auto.locator('.side .name', { hasText: 'Auto Co' }).first().waitFor({ timeout: 10000 });
+    if ((await pickerCalls(auto)) !== before) throw new Error('a file dialog was opened');
+    await openMenu(auto, auto.locator('.side'), 'Switch workspace');
+    await auto.getByRole('menuitem', { name: /^Auto Two/ }).click();
+    await auto.locator('.side .name', { hasText: 'Auto Two' }).first().waitFor({ timeout: 10000 });
+  });
   await step('"Forget on this device" removes the workspace from the unlock screen', async () => {
     await auto.getByRole('button', { name: 'Lock now' }).click();
+    await auto.locator('.keypick[aria-pressed]', { hasText: 'Auto Co' }).click();
     await auto.getByRole('button', { name: 'Forget Auto Co on this device' }).click();
-    await auto.getByRole('button', { name: 'Choose key file' }).waitFor();
-    if (await auto.locator('.keypick[aria-pressed]').count()) throw new Error('still listed');
+    await auto.locator('.keypick[aria-pressed]', { hasText: 'Auto Co' }).waitFor({ state: 'detached', timeout: 5000 });
+    await auto.locator('.keypick[aria-pressed]', { hasText: 'Auto Two' }).waitFor();
   });
   await ctx.close();
+
+  // ---- a browser that keeps the file location but never re-grants access to it (what Opera GX does)
+  const octx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await octx.addInitScript(() => {
+    if (!self.FileSystemHandle) return; // about:blank is not a secure context and has no file system API
+    FileSystemHandle.prototype.queryPermission = async () => 'prompt';
+    FileSystemHandle.prototype.requestPermission = async () => 'prompt';
+    window.showSaveFilePicker = async (o) => (await navigator.storage.getDirectory()).getFileHandle(o.suggestedName, { create: true });
+    // "The user picks the file in the folder the dialog opened in": return the handle passed as startIn.
+    window.showOpenFilePicker = async (o) => {
+      sessionStorage.setItem('pickerCalls', String(+(sessionStorage.getItem('pickerCalls') || 0) + 1));
+      sessionStorage.setItem('startIn', o?.startIn?.name ?? '');
+      if (!o?.startIn) throw new DOMException('dismissed', 'AbortError');
+      return [o.startIn];
+    };
+  });
+  const op = await octx.newPage();
+  op.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
+  current = op;
+  await step('no re-grant (Opera GX): one click on Unlock opens the file dialog in the key file’s folder and unlocks', async () => {
+    await createSaved(op, 'Opera Co');
+    await op.goto('about:blank');
+    await op.goto(BASE);
+    await op.getByRole('button', { name: 'Unlock Opera Co' }).waitFor({ timeout: 10000 });
+    const before = await pickerCalls(op);
+    await op.getByRole('button', { name: 'Unlock Opera Co' }).click();
+    await op.locator('.side .name', { hasText: 'Opera Co' }).first().waitFor({ timeout: 10000 });
+    if ((await pickerCalls(op)) !== before + 1) throw new Error('expected exactly one file dialog');
+    if (!(await op.evaluate(() => sessionStorage.getItem('startIn'))).endsWith('-owner.vaultkey')) throw new Error('the dialog did not start at the key file');
+  });
+  await step('no re-grant (Opera GX): switching workspace opens the dialog in the same click and switches', async () => {
+    await createSaved(op, 'Opera Two');
+    await openMenu(op, op.locator('.side'), 'Switch workspace');
+    await op.getByRole('menuitem', { name: /^Opera Co/ }).click();
+    await op.locator('.side .name', { hasText: 'Opera Co' }).first().waitFor({ timeout: 10000 });
+    if ((await op.getByRole('button', { name: /^Unlock/ }).count())) throw new Error('fell back to the unlock screen');
+  });
+  await octx.close();
   current = page;
 }
+
+// ---- every menu, modal and panel fits on screen
+for (const size of [{ width: 1440, height: 900 }, { width: 1000, height: 700 }, { width: 390, height: 844 }]) await step(`menus, modals and panels are fully on screen at ${size.width}px`, async () => {
+  await page.setViewportSize(size);
+  const side = page.locator('.side');
+  const ensureSide = async () => { if (!(await side.isVisible())) await page.getByRole('button', { name: 'Show folders' }).click(); await side.waitFor(); };
+  const closeMenu = () => page.keyboard.press('Escape');
+  await hash(page, '#/'); await page.waitForTimeout(300);
+  await ensureSide();
+  await openMenu(page, side, 'Switch workspace'); await closeMenu();
+  await page.getByRole('button', { name: 'New folder' }).click();
+  await onScreen(page, page.locator('.modal'), 'the New folder dialog'); await page.locator('.modal').getByRole('button', { name: 'Close' }).click();
+  await treeRow(page, 'Alpha').click();
+  await page.getByRole('heading', { name: 'Alpha' }).waitFor();
+  if (size.width < 861 && await side.isVisible()) await page.getByRole('button', { name: 'Hide folders' }).click();
+  await openMenu(page, page.locator('main'), 'More actions'); await closeMenu();
+  await page.locator('main').getByRole('button', { name: 'Share folder' }).click();
+  await onScreen(page, page.locator('.modal'), 'the Share dialog'); await page.locator('.modal').getByRole('button', { name: 'Close' }).click();
+  await page.locator('main .erow', { hasText: 'Inner' }).click();
+  await erow(page, 'Site login').click();
+  await page.getByRole('heading', { name: 'Site login' }).waitFor();
+  await openMenu(page, page.locator('main'), 'More actions'); await closeMenu();
+  await page.getByRole('button', { name: 'Edit history' }).click();
+  await onScreen(page, page.locator('.drawer'), 'the History panel');
+  await page.getByRole('button', { name: 'Close history' }).click();
+  await hash(page, '#/members');
+  await page.getByRole('heading', { name: 'Members & keys' }).waitFor();
+  const keyRow = page.locator('.list-row', { hasText: 'Bob B.' });
+  await keyRow.hover();
+  await openMenu(page, keyRow, 'Key actions'); await closeMenu();
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await onScreen(page, page.locator('.modal'), 'the Invite dialog'); await page.locator('.modal').getByRole('button', { name: 'Close' }).click();
+  // every control on these screens is reachable horizontally
+  for (const h of ['#/', '#/members', '#/templates']) {
+    await hash(page, h); await page.waitForTimeout(350);
+    const off = await page.evaluate(() => [...document.querySelectorAll('button, a, input, select')]
+      .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden'; })
+      .filter((el) => { const r = el.getBoundingClientRect(); return r.left < -1 || r.right > document.documentElement.clientWidth + 1; })
+      .map((el) => (el.getAttribute('aria-label') || el.textContent || el.tagName).trim().slice(0, 30)));
+    if (off.length) throw new Error(`${h}: off screen horizontally: ${off.join(', ')}`);
+  }
+  await page.screenshot({ path: join(process.env.SHOTS || dir, `overlays-${size.width}.png`) });
+});
+await page.setViewportSize({ width: 1440, height: 900 });
+await hash(page, '#/');
+if (!(await page.locator('.side').isVisible())) await page.getByRole('button', { name: 'Show folders' }).click();
 
 // ---- layout stability
 const visit = async (name, go, sel) => {

@@ -6,8 +6,8 @@ import {
   downloadKeyFile, PASSPHRASE_UI, type KeyFile, type Identity,
 } from './crypto';
 import { DEFAULT_TEMPLATES, templateNode } from './vault';
-import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs, HandleError } from './keystore';
-import { knownKeys, rememberKey, forgetKey, getPrefs, pendingSwitch, clearSwitch, wasLocked, type KnownKey } from './prefs';
+import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs, HandleError, NeedsClick } from './keystore';
+import { knownKeys, rememberKey, forgetKey, getPrefs, pendingSwitch, clearSwitch, wasLocked, setNoRegrant, type KnownKey } from './prefs';
 
 function Logo() {
   return <div class="logo"><Icon n="lock" s={22} w={2} c="#fff" /></div>;
@@ -44,6 +44,16 @@ export function MitmAlert({ e }: { e: MitmError }) {
 
 const roleName = (r: string) => r[0].toUpperCase() + r.slice(1);
 
+/** Opens a key file: checks it belongs to this site and that the server proves it holds the pinned key. */
+export async function unlockKeyFile(kf: KeyFile, fileName: string, pass?: string): Promise<Identity> {
+  if (kf.origin !== location.origin) throw new Error(`This key belongs to ${kf.origin}.`);
+  await pinServerKey(kf.serverKey);
+  await hello(); // throws MitmError when the server cannot sign with the pinned key
+  const id = await openIdentity(kf, pass);
+  rememberKey(kf, fileName);
+  return id;
+}
+
 export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => void; mitm: MitmError | null }) {
   const [known, setKnown] = useState<KnownKey[]>(knownKeys);
   const [sel, setSel] = useState<string | null>(() => {
@@ -66,8 +76,8 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
     try { const kf = parseKeyFile(text); setFile({ kf, name }); setErr(''); setNeedPass(!!kf.encPrivate && !kf.privateJwk); return kf; }
     catch (e) { setErr(errMsg(e)); return null; }
   };
-  const choose = async () => {
-    const r = await pickKeyFile();
+  const choose = async (startIn?: any) => {
+    const r = await pickKeyFile(startIn);
     if (!r) return null;
     const kf = load(r.text, r.name);
     if (kf && r.handle) await saveHandle(kf.keyId, r.handle);
@@ -87,16 +97,15 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
       let f = file;
       if (!f && sel) {
         const handle = sel in handles ? handles[sel] : await handleFor(sel);
+        const ask = !getPrefs().noRegrant;
         let read: { text: string; name: string } | null = null;
+        let asked = false;
         if (handle) {
-          try { read = await readHandle(handle); }
+          try { read = await readHandle(handle, ask); }
           catch (e) {
             if (!(e instanceof HandleError)) throw e;
-            if (e.reason === 'dismissed') { setErr('The browser asked to read your key file and the request was closed. Press Unlock again and allow it, or choose the file below.'); return; }
-            // Refused or moved: the remembered location is useless. Drop it, so the next press asks for the file.
-            await forgetHandle(sel); setHandles((m) => ({ ...m, [sel]: null }));
-            setErr(e.reason === 'missing' ? 'The key file is no longer where it was saved. Press Unlock to choose it again.' : 'The browser does not allow reading the saved key file. Press Unlock to choose it again.');
-            return;
+            asked = ask && e.reason !== 'missing';
+            if (e.reason === 'missing') { await forgetHandle(sel); setHandles((m) => ({ ...m, [sel]: null })); }
           }
         }
         if (read) {
@@ -104,18 +113,21 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
           if (!kf) return;
           f = { kf, name: read.name };
         } else {
-          f = await choose(); // no remembered location (or this browser cannot remember one): ask for the file
+          // Not readable (refused, dismissed, moved, or never remembered): ask for the file in this same click,
+          // starting in the folder where it was. Some browsers (Opera GX) never show a prompt for a remembered file.
+          try { f = await choose(handle || undefined); }
+          catch (e) {
+            if (!(e instanceof NeedsClick)) throw e;
+            if (asked) setNoRegrant(); // asking used up the click and showed nothing: skip asking from now on
+            setErr('Press Unlock once more to choose your key file.');
+            return;
+          }
           if (!f) return;
         }
       }
       if (!f) { f = await choose(); if (!f) return; }
       if (f.kf.encPrivate && !f.kf.privateJwk && !pass) { setNeedPass(true); return; }
-      if (f.kf.origin !== location.origin) throw new Error(`This key belongs to ${f.kf.origin}.`);
-      await pinServerKey(f.kf.serverKey);
-      await hello(); // proves the server holds the pinned key — throws MitmError otherwise
-      const id = await openIdentity(f.kf, pass || undefined);
-      rememberKey(f.kf, f.name);
-      onUnlocked(id);
+      onUnlocked(await unlockKeyFile(f.kf, f.name, pass || undefined));
     } catch (e) {
       if (e instanceof MitmError) setAlert(e);
       else if (errMsg(e) === 'PASSPHRASE_REQUIRED') setNeedPass(true);

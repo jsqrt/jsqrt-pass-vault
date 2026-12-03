@@ -4,14 +4,15 @@ import './styles.css';
 import { render } from 'preact';
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { hello, onMitm, setIdentity, MitmError } from './api';
-import type { Identity } from './crypto';
+import { parseKeyFile, type Identity } from './crypto';
 import { Vault } from './vault';
-import { Unlock, Invite, CreateWorkspace, Disclaimer, MitmAlert } from './screens';
+import { Unlock, Invite, CreateWorkspace, Disclaimer, MitmAlert, unlockKeyFile } from './screens';
 import { Sidebar, VaultMain, type Route, go } from './VaultView';
 import { Members } from './Members';
 import { Templates } from './Templates';
 import { Icon, ToastHost, toast, errMsg } from './ui';
-import { getPrefs, setSide as saveSide, wsPrefs, setWsPrefs, requestSwitch, markLocked } from './prefs';
+import { getPrefs, setSide as saveSide, wsPrefs, setWsPrefs, requestSwitch, markLocked, rememberKey, setNoRegrant } from './prefs';
+import { cachedHandle, handleFor, readHandle, pickKeyFile, saveHandle, forgetHandle, NeedsClick, HandleError } from './keystore';
 
 const IDLE_MS = 5 * 60 * 1000;
 let leaving = false; // set just before the reload that locks the tab, so nothing is saved on the way out
@@ -55,8 +56,62 @@ function App() {
   // The reload is what drops every decrypted value; nothing is re-rendered in the page that is going away.
   const leave = () => { leaving = true; setIdentity(null); location.hash = ''; location.reload(); };
   const lock = useCallback(() => { markLocked(); leave(); }, []);
-  // Switching is a deliberate move to another workspace: the unlock screen may open its key file straight away.
-  const switchTo = useCallback((keyId: string) => { requestSwitch(keyId); leave(); }, []);
+  /**
+   * Choosing another workspace is the user action browsers require before they let a page read a file, so the
+   * key file is requested right here, inside the click. With access granted, the reload that drops this
+   * workspace's data opens the other one by itself.
+   */
+  const switchTo = async (keyId: string) => {
+    const handle = cachedHandle(keyId) ?? await handleFor(keyId);
+    const ask = !getPrefs().noRegrant;
+    let r: { text: string; name: string; handle?: any } | null = null;
+    let asked = false;
+    if (handle) {
+      try { r = { ...(await readHandle(handle, ask)), handle }; }
+      catch (e) {
+        if (!(e instanceof HandleError)) { toast(errMsg(e), true); return; }
+        asked = ask && e.reason !== 'missing';
+        if (e.reason === 'missing') await forgetHandle(keyId);
+      }
+    }
+    if (!r) {
+      // Not readable as remembered (or nothing remembered): ask for the file now, starting in its folder.
+      try { r = await pickKeyFile(handle ?? undefined); }
+      catch (e) {
+        if (!(e instanceof NeedsClick)) { toast(errMsg(e), true); return; }
+        if (asked) setNoRegrant(); // asking used up the click without showing anything (Opera GX)
+        requestSwitch(keyId); leave(); // the unlock screen opens with that workspace selected: one click from there
+        return;
+      }
+      if (!r) return;
+    }
+    await openPicked(r);
+  };
+
+  /** "Open another key file": picks the file inside the click and opens its workspace without another step. */
+  const openKeyFile = async () => {
+    const r = await pickKeyFile();
+    if (r) await openPicked(r);
+  };
+
+  /**
+   * Opens the workspace of a key file that is already in hand, in place: a reload would make the browser ask for
+   * the file again. The current workspace's decrypted data goes away with the old Vault object it lived in.
+   */
+  const openPicked = async (r: { text: string; name: string; handle?: any }) => {
+    let kf;
+    try { kf = parseKeyFile(r.text); } catch (e) { toast(errMsg(e), true); return; }
+    if (r.handle) await saveHandle(kf.keyId, r.handle);
+    try {
+      const id = await unlockKeyFile(kf, r.name);
+      location.hash = '';
+      if (!(await opened(id))) leave();
+    } catch (e) {
+      if (e instanceof MitmError) return;
+      if (errMsg(e) === 'PASSPHRASE_REQUIRED') { rememberKey(kf, r.name); requestSwitch(kf.keyId); leave(); return; }
+      toast(errMsg(e), true);
+    }
+  };
 
   // 5-minute inactivity lock: decrypted data lives only in this tab's memory and is dropped by a reload.
   useEffect(() => {
@@ -74,18 +129,19 @@ function App() {
     try { await vault.load(); setTick((x) => x + 1); } catch (e) { toast(errMsg(e), true); }
   }, [vault]);
 
-  const opened = async (id: Identity) => {
+  const opened = async (id: Identity): Promise<boolean> => {
     setIdentity(id);
     const v = new Vault(id);
     try { await v.load(); }
-    catch (e) { setIdentity(null); if (!(e instanceof MitmError)) toast(errMsg(e), true); return; }
+    catch (e) { setIdentity(null); if (!(e instanceof MitmError)) toast(errMsg(e), true); return false; }
     // Folders left behind by a blocked key are re-keyed now, before anything is shown or edited.
     try { const n = await v.rotatePending(); if (n) toast(`${n} folder ${n === 1 ? 'key' : 'keys'} rotated after a blocked key`); }
-    catch (e) { if (e instanceof MitmError) { setIdentity(null); return; } toast(errMsg(e), true); }
+    catch (e) { if (e instanceof MitmError) { setIdentity(null); return false; } toast(errMsg(e), true); }
     setVault(v); setBoot('ready'); setMitm(null);
     const here = parse(location.hash);
     const last = wsPrefs(v.workspace.id).last;
     if (here.page === 'new' || (here.page === 'vault' && !here.folder)) go(last && here.page !== 'new' ? last : '#/');
+    return true;
   };
 
   if (route.page === 'disclaimer') return <Disclaimer />;
@@ -99,7 +155,7 @@ function App() {
   const inner: Route = route.page === 'vault' || route.page === 'members' || route.page === 'templates' ? route : { page: 'vault' };
   return (
     <div class={`shell${side ? ' with-side' : ''}`}>
-      {side && <Sidebar v={vault} route={inner} refresh={refresh} onHide={() => setSide(false)} onLock={lock} onSwitch={switchTo} />}
+      {side && <Sidebar v={vault} route={inner} refresh={refresh} onHide={() => setSide(false)} onLock={lock} onSwitch={switchTo} onOpenFile={() => openKeyFile().catch((e) => toast(errMsg(e), true))} />}
       <header class="topbar">
         {!side && <button class="ib" aria-label="Show folders" onClick={() => setSide(true)}><Icon n="panel" s={18} /></button>}
         <span class="grow" />

@@ -129,7 +129,7 @@ h2.sub { margin: 0; font-size: 13px; font-weight: 600; }
 .drawer-body { overflow: auto; padding: 0 10px 16px; display: flex; flex-direction: column; }
 .toast { position: fixed; z-index: 60; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 18px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 13px; animation: vIn .25s ease; max-width: calc(100% - 32px); }
 .toast.err { background: var(--bad-ink); }
-.menu { position: absolute; z-index: 35; right: 0; top: 42px; min-width: 210px; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.1); padding: 6px; display: flex; flex-direction: column; animation: vIn .16s ease; }
+.menu { position: fixed; z-index: 35; min-width: 210px; max-width: calc(100vw - 16px); background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.1); padding: 6px; display: flex; flex-direction: column; animation: vIn .16s ease; }
 .menu button { height: 36px; padding: 0 12px; border-radius: 9px; text-align: left; font-size: 13px; display: flex; align-items: center; gap: 8px; }
 .menu button:hover { background: var(--hover); }
 .menu button.bad { color: var(--bad-ink); }
