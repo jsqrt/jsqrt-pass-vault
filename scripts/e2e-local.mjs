@@ -16,7 +16,7 @@ if (!existsSync('.dev.vars') || !readFileSync('.dev.vars', 'utf8').includes('SER
   writeFileSync('.dev.vars', `SERVER_SIGNING_JWK=${key}\nAPP_ORIGIN=${BASE}\n`);
 }
 if (run(['wrangler', 'd1', 'migrations', 'apply', 'jsqrt-pass-vault', '--local']).status !== 0) process.exit(1);
-if (!existsSync('dist/index.html') && run(['vite', 'build']).status !== 0) process.exit(1);
+if (run(['vite', 'build']).status !== 0) process.exit(1); // the server serves ./dist: always test the current source
 
 const server = spawn(npx, ['wrangler', 'dev', '--port', PORT], { stdio: 'ignore', shell: win, detached: !win });
 const stop = () => {
@@ -31,6 +31,10 @@ for (let i = 0; i < 90 && !up; i++) {
 }
 if (!up) { stop(); console.error('wrangler dev did not start'); process.exit(1); }
 
-const test = run(['tsx', 'test/e2e.ts'], { env: { ...process.env, BASE } });
+// `node scripts/e2e-local.mjs ui` runs the browser test instead of the protocol test.
+const env = { ...process.env, BASE };
+const test = process.argv[2] === 'ui'
+  ? spawnSync(process.execPath, ['test/ui.mjs'], { stdio: 'inherit', env })
+  : run(['tsx', 'test/e2e.ts'], { env });
 stop();
 process.exit(test.status ?? 1);

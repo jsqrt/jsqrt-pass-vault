@@ -60,11 +60,13 @@ CSP `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'
 
 Session: decrypted data lives only in the tab's memory. After 5 minutes without input the tab reloads, which drops everything. Copied values are cleared from the clipboard after 30 s (best effort). The browser remembers only *where* each key file is (File System Access handle, Chromium), never its contents.
 
+When a workspace is created in a Chromium browser, the owner key file is written through the browser's save dialog, so the app knows where it is from the start (the recovery key is saved the same way but its location is not remembered). On a later visit Vault opens the last workspace by itself if the browser still allows reading that file without a prompt ("allow on every visit"); otherwise one click on Unlock is needed, because browsers only re-grant file access in response to a user action. After "Lock now" or the idle lock the tab never unlocks by itself: it waits for a click. This convenience does not weaken the model, in which possession of the key file is what grants access, but it does mean an unattended, unlocked computer account is as good as the key file. Use "Forget on this device" on shared machines.
+
 ### What the browser stores
 
 - **IndexedDB:** one file handle per key id.
 - **localStorage** (`vault-prefs-v1`): the list of workspaces opened in this browser (workspace name, your name and role, key file name, key id), the sidebar state and, per workspace, the opaque ids of expanded folders and of the last place visited. No keys and no decrypted folder or entry names. "Forget on this device" on the unlock screen removes an entry.
-- **sessionStorage:** the key id chosen in the workspace switcher, for the one reload that locks the tab.
+- **sessionStorage:** the key id chosen in the workspace switcher, for the one reload that locks the tab, and a flag that this tab was locked.
 
 ## Rate limits
 

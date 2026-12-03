@@ -9,6 +9,26 @@ export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'ne
 export const go = (hash: string) => { location.hash = hash; };
 const STATUS: Record<StatusState, string> = { ok: 'Up to date', review: 'Needs review', broken: 'Not working' };
 
+/** Moves whatever is being dragged (an entry or, for admins, a folder) into `target`; null is the top level. */
+async function dropInto(v: Vault, target: string | null, e: DragEvent, refresh: () => Promise<void>) {
+  e.preventDefault();
+  const [kind, id] = (e.dataTransfer?.getData('text/vault') || '').split(':');
+  try {
+    if (kind === 'folder') {
+      if (!v.isAdmin) throw new Error('Only admins can move folders.');
+      const f = v.folders.get(id); if (!f || f.parentId === target || f.id === target) return;
+      await v.updateFolder(f, { parentId: target, order: v.children(target).length });
+      toast(`Moved “${f.name}”`);
+    } else if (kind === 'entry' && target) {
+      const en = v.entries.get(id); if (!en || en.folderId === target) return;
+      await v.moveEntry(en, target);
+      toast(`Moved to “${v.folders.get(target)!.name}”`);
+    } else return;
+    await refresh();
+  } catch (err) { toast(errMsg(err), true); }
+}
+const startDrag = (e: DragEvent, what: string) => { e.dataTransfer!.setData('text/vault', what); e.dataTransfer!.effectAllowed = 'move'; };
+
 // ---------------------------------------------------------------- sidebar
 export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void; onSwitch: (keyId: string) => void }) {
   const [open, setOpenState] = useState<Record<string, boolean>>(() => {
@@ -24,28 +44,10 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
   const [newFolder, setNewFolder] = useState(false);
   const cur = route.page === 'vault' ? route.folder : undefined;
 
-  const onDrop = async (target: string | null, e: DragEvent) => {
-    e.preventDefault(); setDrop(null);
-    const data = e.dataTransfer?.getData('text/vault') || '';
-    const [kind, id] = data.split(':');
-    try {
-      if (kind === 'folder') {
-        if (!v.isAdmin) throw new Error('Only admins can move folders.');
-        const f = v.folders.get(id); if (!f || f.parentId === target || f.id === target) return;
-        await v.updateFolder(f, { parentId: target, order: v.children(target).length });
-        toast(`Moved “${f.name}”`);
-      } else if (kind === 'entry' && target) {
-        const en = v.entries.get(id); if (!en || en.folderId === target) return;
-        await v.moveEntry(en, target);
-        toast(`Moved to “${v.folders.get(target)!.name}”`);
-      }
-      await refresh();
-    } catch (err) { toast(errMsg(err), true); }
-  };
   const dz = (target: string | null) => ({
     onDragOver: (e: DragEvent) => { e.preventDefault(); setDrop(target ?? '__root'); },
     onDragLeave: () => setDrop(null),
-    onDrop: (e: DragEvent) => onDrop(target, e),
+    onDrop: (e: DragEvent) => { setDrop(null); dropInto(v, target, e, refresh); },
   });
 
   const rows: any[] = [];
@@ -54,15 +56,15 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
       const kids = v.children(f.id).length > 0;
       const can = v.canOpen(f.id);
       rows.push(
-        <div key={f.id} draggable={v.isAdmin} onDragStart={(e) => e.dataTransfer!.setData('text/vault', `folder:${f.id}`)} {...(can ? dz(f.id) : {})}>
-          <button class={`tree-row${cur === f.id ? ' on' : ''}${can ? '' : ' locked'}${drop === f.id ? ' drop' : ''}`} style={{ paddingLeft: `${6 + depth * 14}px` }}
-            onClick={() => { go(`#/f/${f.id}`); if (kids) setOpen({ ...open, [f.id]: true }); }}>
-            <span class={`chev${open[f.id] ? ' open' : ''}`} style={{ visibility: kids ? 'visible' : 'hidden' }}
-              onClick={(e) => { e.stopPropagation(); setOpen({ ...open, [f.id]: !open[f.id] }); }}><Icon n="chev" s={12} w={2.4} /></span>
-            <span class="name">{f.name}</span>
-            {!can && <Icon n="lock" s={13} w={2} />}
-          </button>
-        </div>,
+        // A link, not a button: links can be dragged in every browser, and Firefox does not drag buttons.
+        <a key={f.id} href={`#/f/${f.id}`} class={`tree-row${cur === f.id ? ' on' : ''}${can ? '' : ' locked'}${drop === f.id ? ' drop' : ''}`} style={{ paddingLeft: `${6 + depth * 14}px` }}
+          draggable={v.isAdmin} onDragStart={(e) => startDrag(e, `folder:${f.id}`)} {...(can ? dz(f.id) : {})}
+          onClick={() => { if (kids) setOpen({ ...open, [f.id]: true }); }}>
+          <span class={`chev${open[f.id] ? ' open' : ''}`} style={{ visibility: kids ? 'visible' : 'hidden' }}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen({ ...open, [f.id]: !open[f.id] }); }}><Icon n="chev" s={12} w={2.4} /></span>
+          <span class="name">{f.name}</span>
+          {!can && <Icon n="lock" s={13} w={2} />}
+        </a>,
       );
       if (kids && open[f.id]) walk(f.id, depth + 1);
     }
@@ -153,7 +155,7 @@ export function VaultMain({ v, route, refresh }: { v: Vault; route: Extract<Rout
         <Crumbs v={v} folder={folder} />
         {entry ? <EntryView v={v} e={entry} refresh={refresh} onHistory={() => setHistory(!history)} onShare={() => setShare(true)} />
           : <FolderHeader v={v} f={folder} refresh={refresh} onShare={() => setShare(true)} />}
-        <FolderList v={v} f={folder} current={entry?.id} />
+        <FolderList v={v} f={folder} current={entry?.id} refresh={refresh} />
       </main>
       {history && entry && <HistoryDrawer v={v} e={entry} onClose={() => setHistory(false)} />}
       {share && <ShareModal v={v} f={folder} onClose={() => setShare(false)} refresh={refresh} />}
@@ -224,7 +226,13 @@ function FolderHeader({ v, f, refresh, onShare }: { v: Vault; f: Folder; refresh
   );
 }
 
-function FolderList({ v, f, current }: { v: Vault; f: Folder; current?: string }) {
+function FolderList({ v, f, current, refresh }: { v: Vault; f: Folder; current?: string; refresh: () => Promise<void> }) {
+  const [drop, setDrop] = useState<string | null>(null);
+  const dz = (target: string) => ({
+    onDragOver: (e: DragEvent) => { e.preventDefault(); setDrop(target); },
+    onDragLeave: () => setDrop(null),
+    onDrop: (e: DragEvent) => { setDrop(null); dropInto(v, target, e, refresh); },
+  });
   const subs = v.children(f.id);
   const list = v.folderEntries(f.id);
   return (
@@ -234,21 +242,21 @@ function FolderList({ v, f, current }: { v: Vault; f: Folder; current?: string }
         <button class="ib sm" style={{ border: '1px solid var(--line)', borderRadius: '999px' }} aria-label="New entry in this folder" onClick={() => go(`#/f/${f.id}/new`)}><Icon n="plus" s={15} w={2} /></button>
       </div>
       {subs.map((s) => (
-        <button key={s.id} class="erow" onClick={() => go(`#/f/${s.id}`)}>
+        <a key={s.id} href={`#/f/${s.id}`} class={`erow${drop === s.id ? ' drop' : ''}`} draggable={v.isAdmin} onDragStart={(e) => startDrag(e, `folder:${s.id}`)} {...(v.canOpen(s.id) ? dz(s.id) : {})}>
           <Icon n={v.canOpen(s.id) ? 'folder' : 'lock'} s={15} c="#6B6B6B" /><span class="grow" style={{ fontWeight: 500 }}>{s.name}</span><span class="meta">Folder</span>
-        </button>
+        </a>
       ))}
       {list.map((e) => {
         const st = v.effectiveStatus(e);
         return (
-          <button key={e.id} class={`erow${e.id === current ? ' on' : ''}`} draggable onDragStart={(ev) => ev.dataTransfer!.setData('text/vault', `entry:${e.id}`)} onClick={() => go(`#/f/${f.id}/e/${e.id}`)}>
+          <a key={e.id} href={`#/f/${f.id}/e/${e.id}`} class={`erow${e.id === current ? ' on' : ''}`} draggable onDragStart={(ev) => startDrag(ev, `entry:${e.id}`)}>
             <span class={`dot ${st}`} /><span class="grow" style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.title}</span>
             <span class="meta">{v.templates.get(e.templateId)?.name ?? ''}</span><span class="meta" style={{ width: '96px', textAlign: 'right' }}>{STATUS[st]}</span>
-          </button>
+          </a>
         );
       })}
       {!subs.length && !list.length && <div class="empty-state"><span>This folder is empty.</span><button class="btn primary" onClick={() => go(`#/f/${f.id}/new`)}><Icon n="plus" s={16} w={2} c="#fff" />New entry</button></div>}
-      {list.length > 0 && <span class="small muted" style={{ padding: '6px 4px' }}>Drag an entry onto a folder in the sidebar to move it.</span>}
+      {list.length > 0 && <span class="small muted" style={{ padding: '6px 4px' }}>Drag an entry onto a folder, here or in the sidebar, to move it.</span>}
     </div>
   );
 }

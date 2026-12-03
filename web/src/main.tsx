@@ -11,9 +11,10 @@ import { Sidebar, VaultMain, type Route, go } from './VaultView';
 import { Members } from './Members';
 import { Templates } from './Templates';
 import { Icon, ToastHost, toast, errMsg } from './ui';
-import { getPrefs, setSide as saveSide, wsPrefs, setWsPrefs, requestSwitch } from './prefs';
+import { getPrefs, setSide as saveSide, wsPrefs, setWsPrefs, requestSwitch, markLocked } from './prefs';
 
 const IDLE_MS = 5 * 60 * 1000;
+let leaving = false; // set just before the reload that locks the tab, so nothing is saved on the way out
 
 type Page = Route | { page: 'invite'; token: string } | { page: 'new' } | { page: 'disclaimer' };
 
@@ -48,11 +49,14 @@ function App() {
 
   // Remember where the user was in this workspace, so unlocking after the idle lock returns there.
   useEffect(() => {
-    if (vault && (route.page === 'vault' || route.page === 'members' || route.page === 'templates')) setWsPrefs(vault.workspace.id, { last: location.hash });
+    if (!leaving && vault && (route.page === 'vault' || route.page === 'members' || route.page === 'templates')) setWsPrefs(vault.workspace.id, { last: location.hash });
   }, [vault, route]);
 
-  const lock = useCallback(() => { setIdentity(null); setVault(null); location.hash = ''; location.reload(); }, []);
-  const switchTo = useCallback((keyId: string) => { requestSwitch(keyId); lock(); }, [lock]);
+  // The reload is what drops every decrypted value; nothing is re-rendered in the page that is going away.
+  const leave = () => { leaving = true; setIdentity(null); location.hash = ''; location.reload(); };
+  const lock = useCallback(() => { markLocked(); leave(); }, []);
+  // Switching is a deliberate move to another workspace: the unlock screen may open its key file straight away.
+  const switchTo = useCallback((keyId: string) => { requestSwitch(keyId); leave(); }, []);
 
   // 5-minute inactivity lock: decrypted data lives only in this tab's memory and is dropped by a reload.
   useEffect(() => {

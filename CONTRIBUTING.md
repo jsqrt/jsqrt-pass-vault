@@ -14,7 +14,7 @@ Node.js 22 is what CI uses. No Cloudflare account is needed for local work.
 
 ## Before you open a pull request
 
-- `npm run typecheck` and `npm test` pass.
+- `npm run typecheck` and `npm test` pass; for anything that touches the interface, `npm run test:ui` too (add a step to `test/ui.mjs` for new behaviour).
 - A change to the protocol, to access checks or to anything in `web/src/crypto.ts`, `web/src/api.ts`, `shared/proto.ts` or `worker/index.ts` comes with a check in `test/e2e.ts` that fails without the change.
 - A change to what the server can see, or to the threat model, updates `docs/SECURITY.md` in the same pull request.
 - Every query in the Worker that takes an id from the request is scoped to the caller's workspace. Look at the existing routes for the pattern.

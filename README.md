@@ -47,7 +47,7 @@ web/        Preact SPA (Vite) — all crypto happens here
 worker/     Cloudflare Worker — API + static assets + security headers + rate limits
 shared/     protocol helpers used by both sides
 migrations/ D1 schema
-test/       end-to-end protocol test (53 checks) against `wrangler dev`
+test/       end-to-end protocol test (53 checks) and browser test of the interface, against `wrangler dev`
 scripts/    server key generation, local test runner, live-site verification
 docs/       SECURITY.md (crypto & threat model) · DEPLOY.md (self-hosting) · VERIFY.md
 ```
@@ -57,6 +57,7 @@ docs/       SECURITY.md (crypto & threat model) · DEPLOY.md (self-hosting) · V
 ```bash
 npm install
 npm test          # fresh local D1 + wrangler dev + 53 protocol checks
+npm run test:ui   # the whole interface in a browser (Playwright, uses installed Edge or Chrome)
 npm run dev       # http://localhost:8787
 ```
 

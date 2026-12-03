@@ -46,6 +46,7 @@ export async function pickKeyFile(): Promise<{ text: string; name: string; handl
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.vaultkey,.json,application/json';
+    input.oncancel = () => resolve(null); // without this a dismissed dialog would leave the caller waiting forever
     input.onchange = async () => {
       const f = input.files?.[0];
       resolve(f ? { text: await f.text(), name: f.name } : null);
@@ -53,6 +54,31 @@ export async function pickKeyFile(): Promise<{ text: string; name: string; handl
     input.click();
   });
 }
+
+/** True when the browser will let us read the file right now, without a click (permission kept from an earlier visit). */
+export async function canReadSilently(handle: any): Promise<boolean> {
+  try { return (await handle.queryPermission({ mode: 'read' })) === 'granted'; } catch { return false; }
+}
+
+/**
+ * Saves a key file where the user chooses and returns a handle to that place, so later unlocks can read it
+ * without asking for the file. Returns null when the browser has no save dialog or the user dismissed it.
+ */
+export async function saveKeyFileAs(json: string, suggestedName: string): Promise<{ handle: any; name: string } | null> {
+  const picker = (window as any).showSaveFilePicker;
+  if (typeof picker !== 'function') return null;
+  try {
+    const handle = await picker({ suggestedName, types: [{ description: 'Vault key', accept: { 'application/json': ['.vaultkey'] } }] });
+    const w = await handle.createWritable();
+    await w.write(json);
+    await w.close();
+    return { handle, name: handle.name };
+  } catch (e: any) {
+    if (e?.name === 'AbortError') return null;
+    throw e;
+  }
+}
+export const canSaveAs = () => typeof (window as any).showSaveFilePicker === 'function';
 
 export async function readHandle(handle: any): Promise<{ text: string; name: string }> {
   let perm = await handle.queryPermission({ mode: 'read' });

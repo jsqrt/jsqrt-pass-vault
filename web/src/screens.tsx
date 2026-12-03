@@ -6,8 +6,8 @@ import {
   downloadKeyFile, PASSPHRASE_UI, type KeyFile, type Identity,
 } from './crypto';
 import { DEFAULT_TEMPLATES, templateNode } from './vault';
-import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle } from './keystore';
-import { knownKeys, rememberKey, forgetKey, getPrefs, takeSwitch, type KnownKey } from './prefs';
+import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs } from './keystore';
+import { knownKeys, rememberKey, forgetKey, getPrefs, pendingSwitch, clearSwitch, wasLocked, type KnownKey } from './prefs';
 
 function Logo() {
   return <div class="logo"><Icon n="lock" s={22} w={2} c="#fff" /></div>;
@@ -47,7 +47,7 @@ const roleName = (r: string) => r[0].toUpperCase() + r.slice(1);
 export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => void; mitm: MitmError | null }) {
   const [known, setKnown] = useState<KnownKey[]>(knownKeys);
   const [sel, setSel] = useState<string | null>(() => {
-    const want = takeSwitch() ?? getPrefs().lastKeyId ?? null;
+    const want = pendingSwitch() ?? getPrefs().lastKeyId ?? null;
     const all = knownKeys();
     return all.some((k) => k.keyId === want) ? want : all[0]?.keyId ?? null;
   });
@@ -70,7 +70,7 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
     if (kf) setSel(null);
     return kf ? { kf, name: r.name } : null;
   };
-  const pick = (keyId: string) => { setSel(keyId); setFile(null); setErr(''); setNeedPass(false); };
+  const pick = (keyId: string) => { clearSwitch(); setSel(keyId); setFile(null); setErr(''); setNeedPass(false); };
   const forget = async (keyId: string) => {
     await forgetHandle(keyId); forgetKey(keyId);
     const rest = knownKeys(); setKnown(rest);
@@ -93,7 +93,7 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
           if (!f) return;
         }
       }
-      if (!f) { await choose(); return; }
+      if (!f) { f = await choose(); if (!f) return; }
       if (f.kf.encPrivate && !f.kf.privateJwk && !pass) { setNeedPass(true); return; }
       if (f.kf.origin !== location.origin) throw new Error(`This key belongs to ${f.kf.origin}.`);
       await pinServerKey(f.kf.serverKey);
@@ -108,7 +108,23 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
     } finally { setBusy(false); }
   };
 
+  // Open the remembered workspace without a click when the browser still allows reading its key file
+  // (Chromium, "allow on every visit"). Never right after a lock, and never after a failed attempt.
+  const [auto, setAuto] = useState(() => !!sel && !wasLocked() && !mitm);
+  useEffect(() => {
+    if (!auto) return;
+    let off = false;
+    (async () => {
+      const handle = sel ? await handleFor(sel) : null;
+      if (off) return;
+      if (handle && (await canReadSilently(handle)) && !off) await unlock();
+      if (!off) setAuto(false);
+    })();
+    return () => { off = true; };
+  }, []);
+
   const current = file ? null : known.find((k) => k.keyId === sel);
+  if (auto) return <div class="center-screen"><span class="spinner" /></div>;
   return (
     <div class="center-screen">
       <div class="center-box">
@@ -120,14 +136,11 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
         {alert && <MitmAlert e={alert} />}
         <div class="col gap8" style={{ width: '100%' }}>
           {known.map((k) => (
-            <div key={k.keyId} class="known">
-              <button class={`keypick${!file && sel === k.keyId ? ' loaded' : ''}`} aria-pressed={!file && sel === k.keyId} onClick={() => pick(k.keyId)}>
-                <span class="ki"><Icon n="key" s={18} /></span>
-                <span class="col grow gap4"><span style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{k.workspaceName}</span>
-                  <span class="small muted">{roleName(k.role)} · {k.userName} · {k.fileName}</span></span>
-              </button>
-              <button class="ib" aria-label={`Forget ${k.workspaceName} on this device`} title="Forget on this device" onClick={() => forget(k.keyId)}><Icon n="close" s={14} w={2} /></button>
-            </div>
+            <button key={k.keyId} class={`keypick${!file && sel === k.keyId ? ' loaded' : ''}`} aria-pressed={!file && sel === k.keyId} onClick={() => pick(k.keyId)}>
+              <span class="ki"><Icon n="key" s={18} /></span>
+              <span class="col grow gap4"><span style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{k.workspaceName}</span>
+                <span class="small muted">{roleName(k.role)} · {k.userName} · {k.fileName}</span></span>
+            </button>
           ))}
           <button class={`keypick${file ? ' loaded' : ''}`} onClick={choose}>
             <span class="ki"><Icon n={file ? 'key' : 'plus'} s={18} /></span>
@@ -143,6 +156,7 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
         </div>
         <div class="row small muted"><span class={`dot ${alert ? 'broken' : 'live'}`} />{alert ? 'Signature mismatch — unlock blocked' : 'Responses are verified against the server key in your file'}</div>
         <a class="btn ghost" href="#/new"><Icon n="plus" s={15} />Create a workspace</a>
+        {current && <button class="small muted linklike" onClick={() => forget(current.keyId)}>Forget {current.workspaceName} on this device</button>}
       </div>
       <Foot />
     </div>
@@ -193,6 +207,17 @@ export function CreateWorkspace({ onDone }: { onDone: (id: Identity) => void }) 
   const [err, setErr] = useState('');
   const [files, setFiles] = useState<{ owner: KeyFile; recovery: KeyFile } | null>(null);
   const [saved, setSaved] = useState({ owner: false, recovery: false });
+  const [ownerFileName, setOwnerFileName] = useState('');
+  /** Saves through the browser's save dialog when there is one, so the app knows where the file is; otherwise a plain download. */
+  const saveKey = async (which: 'owner' | 'recovery', kf: KeyFile, name: string) => {
+    try {
+      const r = canSaveAs() ? await saveKeyFileAs(JSON.stringify(kf, null, 2), name) : null;
+      if (canSaveAs() && !r) return; // dialog dismissed: nothing was saved
+      if (r && which === 'owner') { await saveHandle(kf.keyId, r.handle); setOwnerFileName(r.name); } // the recovery key is meant to leave this device
+      if (!r) downloadKeyFile(kf, name);
+      setSaved((s) => ({ ...s, [which]: true }));
+    } catch (e) { setErr(errMsg(e)); }
+  };
   useEffect(() => { hello().then((r) => setSrv({ fp: r.serverFp, key: r.serverKey })).catch((e) => setErr(errMsg(e))); }, []);
   const set = (k: keyof typeof f) => (e: Event) => setF({ ...f, [k]: (e.target as HTMLInputElement).value });
 
@@ -234,14 +259,15 @@ export function CreateWorkspace({ onDone }: { onDone: (id: Identity) => void }) 
         <div class="col gap8" style={{ textAlign: 'center' }}><h1 class="title" style={{ flex: 'none' }}>Save your keys</h1>
           <p class="muted" style={{ margin: 0 }}>Nobody can restore these, not even the people running this site. Keep the recovery key offline, away from this device.</p></div>
         <div class="col gap8" style={{ width: '100%' }}>
-          <button class={`keypick${saved.owner ? ' loaded' : ''}`} onClick={() => { downloadKeyFile(files.owner, ownerName); setSaved({ ...saved, owner: true }); }}>
+          <button class={`keypick${saved.owner ? ' loaded' : ''}`} onClick={() => saveKey('owner', files.owner, ownerName)}>
             <span class="ki"><Icon n={saved.owner ? 'check' : 'download'} s={18} /></span><span class="col grow"><b style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{ownerName}</b><span class="small muted">this device · key {files.owner.keyId.slice(0, 8)}</span></span>
           </button>
-          <button class={`keypick${saved.recovery ? ' loaded' : ''}`} onClick={() => { downloadKeyFile(files.recovery, recName); setSaved({ ...saved, recovery: true }); }}>
+          <button class={`keypick${saved.recovery ? ' loaded' : ''}`} onClick={() => saveKey('recovery', files.recovery, recName)}>
             <span class="ki"><Icon n={saved.recovery ? 'check' : 'download'} s={18} /></span><span class="col grow"><b style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{recName}</b><span class="small muted">offline backup · key {files.recovery.keyId.slice(0, 8)}</span></span>
           </button>
           <button class="btn primary lg" disabled={!saved.owner || !saved.recovery}
-            onClick={async () => { rememberKey(files.owner, ownerName); onDone(await openIdentity(files.owner)); }}>Open {files.owner.workspace.name}</button>
+            onClick={async () => { rememberKey(files.owner, ownerFileName || ownerName); onDone(await openIdentity(files.owner)); }}>Open {files.owner.workspace.name}</button>
+          {err && <span class="small" style={{ color: 'var(--bad-ink)', textAlign: 'center' }}>{err}</span>}
         </div>
       </div></div>
     );

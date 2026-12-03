@@ -23,6 +23,7 @@ interface Prefs {
 
 const KEY = 'vault-prefs-v1';
 const SWITCH_KEY = 'vault-switch';
+const LOCKED_KEY = 'vault-locked';
 const MAX_KNOWN = 20;
 
 function read(): Prefs {
@@ -46,6 +47,8 @@ export function rememberKey(kf: KeyFile, fileName: string) {
   const entry: KnownKey = {
     keyId: kf.keyId, workspaceId: kf.workspace.id, workspaceName: kf.workspace.name, userName: kf.name, role: kf.role, fileName, lastUsed: Date.now(),
   };
+  clearSwitch();
+  try { sessionStorage.removeItem(LOCKED_KEY); } catch { /* ignore */ }
   write({ ...p, lastKeyId: kf.keyId, known: [entry, ...p.known.filter((k) => k.keyId !== kf.keyId)].slice(0, MAX_KNOWN) });
 }
 export function forgetKey(keyId: string) {
@@ -63,8 +66,17 @@ export function setWsPrefs(workspaceId: string, patch: WorkspacePrefs) {
   write({ ...p, ws: { ...p.ws, [workspaceId]: { ...p.ws[workspaceId], ...patch } } });
 }
 
+/**
+ * Set when the user (or the idle timer) locks this tab. The unlock screen then waits for a click instead of
+ * opening the remembered key file by itself — otherwise locking would do nothing. A new tab starts without it.
+ */
+export function markLocked() { try { sessionStorage.setItem(LOCKED_KEY, '1'); } catch { /* ignore */ } }
+export function wasLocked(): boolean { try { return sessionStorage.getItem(LOCKED_KEY) === '1'; } catch { return false; } }
+
 /** Switching workspaces locks the tab (a reload drops every decrypted value); the choice survives it in sessionStorage. */
 export function requestSwitch(keyId: string) { try { sessionStorage.setItem(SWITCH_KEY, keyId); } catch { /* ignore */ } }
-export function takeSwitch(): string | null {
-  try { const k = sessionStorage.getItem(SWITCH_KEY); sessionStorage.removeItem(SWITCH_KEY); return k; } catch { return null; }
+/** Read without consuming: the unlock screen can mount more than once before the reload happens. Cleared once a key is used. */
+export function pendingSwitch(): string | null {
+  try { return sessionStorage.getItem(SWITCH_KEY); } catch { return null; }
 }
+export function clearSwitch() { try { sessionStorage.removeItem(SWITCH_KEY); } catch { /* ignore */ } }

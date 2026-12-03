@@ -24,3 +24,18 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+
+  # The whole interface in a real browser (Chrome from the runner image). Kept as a separate job so a browser
+  # hiccup is visible as such and does not hide the protocol result.
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run test:ui
+        env:
+          PW_CHANNEL: chrome
