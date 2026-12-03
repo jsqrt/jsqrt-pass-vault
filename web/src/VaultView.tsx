@@ -29,6 +29,13 @@ async function dropInto(v: Vault, target: string | null, e: DragEvent, refresh: 
 }
 const startDrag = (e: DragEvent, what: string) => { e.dataTransfer!.setData('text/vault', what); e.dataTransfer!.effectAllowed = 'move'; };
 
+/** Short type label shown next to an entry: the built-in templates get fixed tags, others the start of their name. */
+const TYPE_TAGS: Record<string, string> = { 'web login': 'PASS', 'api key': 'API', 'ssh': 'SSH', 'database': 'DB', 'ftp access': 'FTP', 'email account': 'MAIL' };
+export function typeTag(v: Vault, e: Pick<Entry, 'templateId'>): string {
+  const name = v.templates.get(e.templateId)?.name ?? '';
+  return TYPE_TAGS[name.toLowerCase()] ?? (name.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ')[0] || '?').slice(0, 4).toUpperCase();
+}
+
 // ---------------------------------------------------------------- sidebar
 export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void; onSwitch: (keyId: string) => void }) {
   const [open, setOpenState] = useState<Record<string, boolean>>(() => {
@@ -43,6 +50,13 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
   const [drop, setDrop] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState(false);
   const cur = route.page === 'vault' ? route.folder : undefined;
+  const curEntry = route.page === 'vault' ? route.entry : undefined;
+  // Keep the path to the current folder expanded, so the selected entry is visible in the tree.
+  useEffect(() => {
+    if (!cur) return;
+    const need = [...v.path(cur).map((f) => f.id), ...(curEntry ? [cur] : [])].filter((id) => !open[id]);
+    if (need.length) setOpen({ ...open, ...Object.fromEntries(need.map((id) => [id, true])) });
+  }, [cur, curEntry]);
 
   const dz = (target: string | null) => ({
     onDragOver: (e: DragEvent) => { e.preventDefault(); setDrop(target ?? '__root'); },
@@ -53,11 +67,12 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
   const rows: any[] = [];
   const walk = (parent: string | null, depth: number) => {
     for (const f of v.children(parent)) {
-      const kids = v.children(f.id).length > 0;
       const can = v.canOpen(f.id);
+      const ents = can ? v.folderEntries(f.id) : [];
+      const kids = v.children(f.id).length > 0 || ents.length > 0;
       rows.push(
-        // A link, not a button: links can be dragged in every browser, and Firefox does not drag buttons.
-        <a key={f.id} href={`#/f/${f.id}`} class={`tree-row${cur === f.id ? ' on' : ''}${can ? '' : ' locked'}${drop === f.id ? ' drop' : ''}`} style={{ paddingLeft: `${6 + depth * 14}px` }}
+        // A link, not a button: links are draggable in every browser.
+        <a key={f.id} href={`#/f/${f.id}`} class={`tree-row${cur === f.id && !curEntry ? ' on' : ''}${can ? '' : ' locked'}${drop === f.id ? ' drop' : ''}`} style={{ paddingLeft: `${6 + depth * 14}px` }}
           draggable={v.isAdmin} onDragStart={(e) => startDrag(e, `folder:${f.id}`)} {...(can ? dz(f.id) : {})}
           onClick={() => { if (kids) setOpen({ ...open, [f.id]: true }); }}>
           <span class={`chev${open[f.id] ? ' open' : ''}`} style={{ visibility: kids ? 'visible' : 'hidden' }}
@@ -66,7 +81,15 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Va
           {!can && <Icon n="lock" s={13} w={2} />}
         </a>,
       );
-      if (kids && open[f.id]) walk(f.id, depth + 1);
+      if (kids && open[f.id]) {
+        walk(f.id, depth + 1);
+        for (const en of ents) rows.push(
+          <a key={en.id} href={`#/f/${f.id}/e/${en.id}`} class={`tree-row entry${curEntry === en.id ? ' on' : ''}`} style={{ paddingLeft: `${6 + (depth + 1) * 14}px` }}
+            title={v.templates.get(en.templateId)?.name} draggable onDragStart={(e) => startDrag(e, `entry:${en.id}`)}>
+            <span class="ttag">{typeTag(v, en)}</span><span class="name">{en.title}</span>
+          </a>,
+        );
+      }
     }
   };
   walk(null, 0);
@@ -351,7 +374,8 @@ function genPassword(n = 20) {
 
 function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; entry?: Entry; refresh: () => Promise<void> }) {
   const templates = [...v.templates.values()].sort((a, b) => a.name.localeCompare(b.name));
-  const [tid, setTid] = useState(entry?.templateId ?? templates[0]?.id ?? '');
+  // A new entry starts as a web login, the most common kind; if that template was renamed or removed, the first one.
+  const [tid, setTid] = useState(entry?.templateId ?? (templates.find((t) => t.name.toLowerCase() === 'web login') ?? templates[0])?.id ?? '');
   const tpl = v.template(tid);
   const [title, setTitle] = useState(entry?.title ?? '');
   const [values, setValues] = useState<Record<string, string>>(entry?.values ?? {});

@@ -80,10 +80,24 @@ export async function saveKeyFileAs(json: string, suggestedName: string): Promis
 }
 export const canSaveAs = () => typeof (window as any).showSaveFilePicker === 'function';
 
+export class HandleError extends Error {
+  /** denied: the browser refuses this file until asked again; dismissed: the prompt was closed; missing: the file is gone. */
+  constructor(public reason: 'denied' | 'dismissed' | 'missing') { super(reason); }
+}
+
+/**
+ * Reads the remembered key file. The permission prompt must be requested directly from a click, so call this
+ * first thing in the click handler, with a handle that was loaded beforehand.
+ */
 export async function readHandle(handle: any): Promise<{ text: string; name: string }> {
-  let perm = await handle.queryPermission({ mode: 'read' });
-  if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'read' });
-  if (perm !== 'granted') throw new Error('Permission to read the key file was not granted.');
-  const f = await handle.getFile();
-  return { text: await f.text(), name: f.name };
+  let perm = 'prompt';
+  try {
+    perm = await handle.queryPermission({ mode: 'read' });
+    if (perm !== 'granted') perm = await handle.requestPermission({ mode: 'read' });
+  } catch { perm = 'denied'; } // e.g. no user activation left, or the browser blocks prompts for this site
+  if (perm !== 'granted') throw new HandleError(perm === 'denied' ? 'denied' : 'dismissed');
+  try {
+    const f = await handle.getFile();
+    return { text: await f.text(), name: f.name };
+  } catch { throw new HandleError('missing'); }
 }

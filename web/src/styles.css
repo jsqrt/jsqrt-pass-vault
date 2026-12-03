@@ -78,6 +78,9 @@ label.lbl { display: flex; flex-direction: column; gap: 6px; font-size: 12px; co
 .tree-row .chev svg { transition: transform .2s var(--ease); }
 .tree-row .chev.open svg { transform: rotate(90deg); }
 .tree-row .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row.entry { color: var(--ink2); gap: 8px; }
+.ttag { flex: none; min-width: 34px; height: 17px; padding: 0 5px; border-radius: 5px; background: #E9E9E9; color: var(--ink2); font: 600 9.5px/17px var(--mono); letter-spacing: .04em; text-align: center; }
+.tree-row.on .ttag { background: #D9D9D9; }
 .tree-root-drop { min-height: 24px; border-radius: 10px; font-size: 12px; color: var(--mute); display: flex; align-items: center; padding: 0 10px; }
 .tree-root-drop.drop { background: #E3ECFF; }
 .side-foot { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 1px; }

@@ -135,11 +135,23 @@ await step('create an entry from a template', async () => {
   await treeRow(page, 'Alpha').click();
   await page.getByRole('button', { name: 'New entry', exact: true }).first().click();
   await label(page, 'Entry name').fill('Site login');
+  if ((await page.locator('main .btn.sm.primary').innerText()) !== 'Web login') throw new Error('Web login should be the preselected type');
+  await page.getByRole('button', { name: 'API key' }).click();
+  await label(page, 'Service').waitFor();
   await page.getByRole('button', { name: 'Web login' }).click();
   await label(page, 'URL').fill('https://example.com/login');
   await label(page, 'Username').fill('admin');
   await label(page, 'Password').fill('s3cret-pass');
   await page.getByRole('button', { name: 'Create entry' }).click();
+  await page.getByRole('heading', { name: 'Site login' }).waitFor();
+});
+await step('the sidebar tree lists entries with their type tag', async () => {
+  const row = page.locator('.side .tree-row.entry', { hasText: 'Site login' });
+  await row.waitFor();
+  if ((await row.locator('.ttag').innerText()) !== 'PASS') throw new Error('expected the PASS tag for a web login');
+  await treeRow(page, 'Alpha').click();
+  await page.getByRole('heading', { name: 'Alpha' }).waitFor();
+  await row.click();
   await page.getByRole('heading', { name: 'Site login' }).waitFor();
 });
 await step('secret is hidden until revealed, and can be copied', async () => {
@@ -189,6 +201,15 @@ await step('drag an entry onto a subfolder row in the folder list', async () => 
   await erow(page, 'Site login').dragTo(page.locator('main .erow', { hasText: 'Inner' }));
   await toast(page, 'Moved to “Inner”');
   await page.locator('main .erow', { hasText: 'Inner' }).click();
+  await erow(page, 'Site login').waitFor();
+});
+await step('drag an entry from the sidebar tree onto another folder', async () => {
+  await page.locator('.side .tree-row.entry', { hasText: 'Site login' }).dragTo(treeRow(page, 'Beta'));
+  await toast(page, 'Moved to “Beta”');
+  await treeRow(page, 'Beta').click();
+  await page.locator('.side .tree-row.entry', { hasText: 'Site login' }).dragTo(treeRow(page, 'Inner'));
+  await toast(page, 'Moved to “Inner”');
+  await treeRow(page, 'Inner').click();
   await erow(page, 'Site login').waitFor();
 });
 await step('moved entry keeps its history and stays editable', async () => {

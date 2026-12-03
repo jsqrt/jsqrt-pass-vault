@@ -6,7 +6,7 @@ import {
   downloadKeyFile, PASSPHRASE_UI, type KeyFile, type Identity,
 } from './crypto';
 import { DEFAULT_TEMPLATES, templateNode } from './vault';
-import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs } from './keystore';
+import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs, HandleError } from './keystore';
 import { knownKeys, rememberKey, forgetKey, getPrefs, pendingSwitch, clearSwitch, wasLocked, type KnownKey } from './prefs';
 
 function Logo() {
@@ -57,6 +57,10 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
   const [err, setErr] = useState('');
   const [alert, setAlert] = useState<MitmError | null>(mitm);
   const [needPass, setNeedPass] = useState(false);
+  // The handle of the selected workspace is loaded ahead of the click: the browser only shows its
+  // "allow reading this file" prompt when it is requested directly from a user action.
+  const [handles, setHandles] = useState<Record<string, any>>({});
+  useEffect(() => { if (sel && !(sel in handles)) handleFor(sel).then((h) => setHandles((m) => ({ ...m, [sel]: h }))); }, [sel]);
 
   const load = (text: string, name: string) => {
     try { const kf = parseKeyFile(text); setFile({ kf, name }); setErr(''); setNeedPass(!!kf.encPrivate && !kf.privateJwk); return kf; }
@@ -82,14 +86,25 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
     try {
       let f = file;
       if (!f && sel) {
-        const handle = await handleFor(sel);
+        const handle = sel in handles ? handles[sel] : await handleFor(sel);
+        let read: { text: string; name: string } | null = null;
         if (handle) {
-          const r = await readHandle(handle);
-          const kf = load(r.text, r.name);
+          try { read = await readHandle(handle); }
+          catch (e) {
+            if (!(e instanceof HandleError)) throw e;
+            if (e.reason === 'dismissed') { setErr('The browser asked to read your key file and the request was closed. Press Unlock again and allow it, or choose the file below.'); return; }
+            // Refused or moved: the remembered location is useless. Drop it, so the next press asks for the file.
+            await forgetHandle(sel); setHandles((m) => ({ ...m, [sel]: null }));
+            setErr(e.reason === 'missing' ? 'The key file is no longer where it was saved. Press Unlock to choose it again.' : 'The browser does not allow reading the saved key file. Press Unlock to choose it again.');
+            return;
+          }
+        }
+        if (read) {
+          const kf = load(read.text, read.name);
           if (!kf) return;
-          f = { kf, name: r.name };
+          f = { kf, name: read.name };
         } else {
-          f = await choose(); // this browser cannot remember file locations: ask for the file
+          f = await choose(); // no remembered location (or this browser cannot remember one): ask for the file
           if (!f) return;
         }
       }
@@ -117,6 +132,7 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
     (async () => {
       const handle = sel ? await handleFor(sel) : null;
       if (off) return;
+      if (sel) setHandles((m) => ({ ...m, [sel]: handle }));
       if (handle && (await canReadSilently(handle)) && !off) await unlock();
       if (!off) setAuto(false);
     })();
