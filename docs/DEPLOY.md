@@ -1,28 +1,26 @@
 # Deploy and operate
 
+This is how to run your own instance. The hosted instance at pass.jsqrt.com is deployed the same way, by CI (section 4).
+
 ## 1. Prerequisites
 
-- Cloudflare account with the `jsqrt.com` zone.
-- D1 database `jsqrt-pass-vault` (already created, id in `wrangler.jsonc`).
-- API token for `wrangler` (My Profile → API Tokens → Custom token):
-  - Account · Workers Scripts · Edit
-  - Account · D1 · Edit
-  - Zone (jsqrt.com) · Workers Routes · Edit
-  - Zone (jsqrt.com) · DNS · Edit
-  - User · Memberships · Read
-- Resend account with `jsqrt.com` verified as a sending domain (or change `MAIL_FROM` in `wrangler.jsonc`). Without `RESEND_API_KEY` invites still work: the app shows the link to send manually.
+- A Cloudflare account with a zone for your domain.
+- A D1 database: `npx wrangler d1 create jsqrt-pass-vault`.
+- In `wrangler.jsonc`: put the new `database_id`, your hostname in `routes` and in `vars.APP_ORIGIN`, and your sender in `vars.MAIL_FROM`. The values in the repository belong to the hosted instance.
+- Optional: a Resend account with your domain verified for sending. Without `RESEND_API_KEY` invites still work: the app shows the link to send by hand.
 
 ## 2. Secrets
 
 ```bash
-export CLOUDFLARE_API_TOKEN=…            # never commit
-npm run gen:server-key > /tmp/srv.json   # stderr prints the FINGERPRINT — write it down
-npx wrangler secret put SERVER_SIGNING_JWK < /tmp/srv.json && shred -u /tmp/srv.json
-openssl rand -base64 32 | tee /dev/stderr | npx wrangler secret put SETUP_TOKEN
-npx wrangler secret put RESEND_API_KEY
+npx wrangler login                       # or export CLOUDFLARE_API_TOKEN=…
+npm run gen:server-key > srv.json        # stderr prints the FINGERPRINT — publish it where your users can see it
+npx wrangler secret put SERVER_SIGNING_JWK < srv.json && rm srv.json
+npx wrangler secret put RESEND_API_KEY   # optional
 ```
 
-Rotating `SERVER_SIGNING_JWK` invalidates every key file (they pin the old key) — treat it as permanent.
+`SERVER_SIGNING_JWK` signs every API response, and every key file pins it. Rotating it invalidates every key file in every workspace — treat it as permanent and keep no copy outside the Worker secret.
+
+There is no setup token: creating a workspace is open to anyone who can reach the site. To run a private instance, put the hostname behind Cloudflare Access or a similar gate.
 
 ## 3. Deploy
 
@@ -31,31 +29,52 @@ npm ci
 npm run deploy      # typecheck → build → D1 migrations (remote) → wrangler deploy
 ```
 
-`wrangler.jsonc` binds the Worker to the custom domain `pass.jsqrt.com` (DNS record and certificate are created automatically), disables `workers.dev` and preview URLs.
+`wrangler.jsonc` binds the Worker to a custom domain (DNS record and certificate are created automatically), disables `workers.dev` and preview URLs, and declares two rate-limit bindings.
 
 Check:
 ```bash
-curl -sI https://pass.jsqrt.com | grep -iE 'content-security|strict-transport|cache-control'
-curl -s https://pass.jsqrt.com/api/hello -H 'X-Nonce: 00000000000000000000000000000000'
+curl -sI https://your.host | grep -iE 'content-security|strict-transport|cache-control'
+curl -s https://your.host/api/hello -H 'X-Nonce: 00000000000000000000000000000000'
+npm run verify:live -- https://your.host
 ```
 
-## 4. First run (owner ceremony)
+For protection of the account's request quota, add a rate limiting rule for the hostname in the Cloudflare dashboard (Security → WAF); it runs before the Worker, which the in-Worker limits cannot do.
 
-1. Open `https://pass.jsqrt.com/#/setup` on the owner's laptop.
-2. Compare the **server signing key fingerprint** on screen with the one from step 2. Tick the box only if they match.
-3. Enter `SETUP_TOKEN`, name, email, device name → **Create owner keys**.
-4. Download `owner.vaultkey` (this laptop) and `recovery.vaultkey`. Move the recovery key offline (USB in a safe / password-protected archive kept away from the laptop).
-5. Setup is closed forever after this. Optionally delete the secret: `npx wrangler secret delete SETUP_TOKEN`.
+## 4. Continuous deployment
 
-## 5. Day-to-day
+Deployment is done by Cloudflare Workers Builds, authorised through Cloudflare's GitHub App. No Cloudflare token is stored in GitHub.
+
+Connect it once, after the Worker exists (section 3):
+
+1. Cloudflare dashboard → Workers & Pages → `jsqrt-pass-vault` → Settings → Builds → **Connect**. Install the Cloudflare GitHub App for this repository only and select it.
+2. Production branch: `main`. Turn off builds for other branches.
+3. Build command: `npm run typecheck && npm run build`
+4. Deploy command: `npm run deploy:ci` (applies pending D1 migrations, then `wrangler deploy`).
+5. API token: the token Cloudflare creates for builds does not include D1. Open My Profile → API Tokens, edit that token and add **Account · D1 · Edit**, otherwise the migration step fails.
+
+The build image reads the Node.js version from `.node-version`, and the commit from `WORKERS_CI_COMMIT_SHA`, which `vite.config.ts` embeds into the bundle.
+
+GitHub Actions then only observes. `verify-deploy.yml` runs the tests on every push to `main`, waits until the site reports that commit and compares the served files with its own build; `verify-live.yml` repeats the comparison daily. Cloudflare does not wait for those tests, so make the `CI` check required on `main` (Settings → Branches) and merge through pull requests.
+
+If you fork, change `SITE` in `verify-deploy.yml` and `verify-live.yml` to your hostname. A deployment from a laptop with uncommitted changes is marked `local build` and fails the verification. See [VERIFY.md](VERIFY.md).
+
+## 5. First workspace
+
+1. Open the site and choose **Create a workspace**.
+2. Compare the **server signing key fingerprint** on screen with the one from step 2.
+3. Enter the workspace name, your name, email and a device label → **Create workspace and keys**.
+4. Download both key files. Move the recovery key offline (USB in a safe / encrypted archive kept away from the laptop).
+
+## 6. Day-to-day
 
 - **Invite:** Members & keys → Invite (email, role, folders) or Share on a folder. The person gets a single-use 24 h link and registers with their name.
 - **Issue key:** Members & keys → "Needs your attention" → Generate key. The browser downloads `<name>-<id>.vaultkey`. Hand it over in person / USB / E2E messenger, then delete your copy.
 - **Second device:** key menu → Generate another device key.
+- **Several workspaces:** each workspace has its own key file. The unlock screen lists the workspaces this browser has opened; the menu next to the workspace name in the sidebar switches between them.
 - **Block a key:** key menu → Block key. The folders it could open are re-keyed automatically the next time an admin who holds them unlocks Vault; the banner with the countdown lists whatever is still waiting.
-- **Lost owner laptop:** unlock with `recovery.vaultkey` on another machine, block the lost key, generate a new owner device key. The folders are re-keyed automatically at your next unlock.
+- **Lost owner laptop:** unlock with the recovery key on another machine, block the lost key, generate a new owner device key. The folders are re-keyed automatically at your next unlock.
 - **Audit:** Members & keys → Audit log (write operations, IPs).
 
-## 6. Local development
+## 7. Local development
 
-See README. `npm run test:e2e` runs 46 protocol checks (setup, inheritance, revisions, templates, invites, replay, MITM detection, blocking, rotation, recovery, rate limits) against `wrangler dev` with a fresh local DB.
+`npm test` runs 53 protocol checks (workspaces and their isolation, inheritance, revisions, templates, invites, replay, MITM detection, blocking, rotation, recovery, rate limits) against `wrangler dev` with a fresh local database.

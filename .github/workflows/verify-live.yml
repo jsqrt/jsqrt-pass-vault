@@ -1,0 +1,46 @@
+name: Live site matches repository
+
+# Independent of deployments: once a day (and on demand) rebuild the commit the site claims to run
+# and compare every served file with that build. The badge in the README shows the result.
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  SITE: https://pass.jsqrt.com
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the commit the site says it runs
+        id: live
+        run: |
+          commit=$(curl -fsS "$SITE/version.json" | jq -r .commit)
+          echo "Site reports commit: $commit"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "The site does not report a commit from this repository."; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.live.outputs.commit }}
+          fetch-depth: 0
+      - name: The commit is on main
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor "${{ steps.live.outputs.commit }}" origin/main
+          if [ "$(git rev-parse origin/main)" = "${{ steps.live.outputs.commit }}" ]; then
+            echo "The site runs the tip of main." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The site runs an older commit of main: ${{ steps.live.outputs.commit }}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/verify-live.mjs "$SITE"

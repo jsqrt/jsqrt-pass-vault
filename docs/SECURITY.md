@@ -1,5 +1,9 @@
 # Security design
 
+## Workspaces
+
+One deployment hosts many workspaces. Anyone can create one; the creator's first key becomes that workspace's trust root. Every user, key, invite, folder scope, access request and audit row carries a workspace id, and every query in the Worker is scoped to the workspace of the key that signed the request, so an id that belongs to another workspace behaves as if it did not exist. Isolation is also cryptographic: folder keys are only ever wrapped for keys certified by the workspace's own trust root. A person who belongs to several workspaces holds one key file per workspace.
+
 ## Keys
 
 | Key | Algorithm | Lives | Purpose |
@@ -10,7 +14,7 @@
 | Directory key | AES-256-GCM | wrapped for every device | encrypts the folder tree, templates and access-request messages |
 | Server signing key | ECDSA P-256 | Worker secret `SERVER_SIGNING_JWK` | signs every API response |
 
-The server never sees a private key or a folder key. A device key file contains: the private key, the public key, the user id, role, the pinned **server public key**, and the pinned **trust root** (the owner's public key).
+The server never sees a private key or a folder key. A device key file contains: the private key, the public key, the workspace id and name, the user id, role, the pinned **server public key**, and the pinned **trust root** (the owner's public key).
 
 ### Certificates
 Each device key carries a certificate `ECDSA(owner key, "VAULT-CERT|user|keyId|role|isRecovery")`. The owner signs keys when generating them. Clients verify every key in the directory back to the trust root pinned in their own key file before wrapping a folder key for it. A key that does not chain (e.g. a public key injected by a compromised server) is shown as **Unverified** and is never given access.
@@ -33,7 +37,7 @@ It detects a party that terminates TLS (corporate proxy with its own CA, rogue C
 
 | Visible to the server | Not visible |
 |---|---|
-| user names, emails, roles (needed for invites and the key list) | folder names, tree structure, order |
+| workspace names; user names, emails, roles (needed for invites and the key list) | folder names, tree structure, order |
 | device public keys, first/last IP, last seen | entry titles, all field values, templates |
 | opaque folder ids, which device can open which folder id | timestamps and authors inside entries, history snapshots |
 | number of entries per folder id, ciphertext sizes | access-request messages |
@@ -54,20 +58,27 @@ Blocking a key stops it from authenticating immediately and deletes its grants. 
 
 CSP `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; require-trusted-types-for 'script'`, SRI hashes on all scripts and styles, HSTS preload, COOP/COEP/CORP, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on everything, no cookies, no third-party requests (fonts are self-hosted). Same-origin check on all non-GET API calls.
 
-Session: decrypted data lives only in the tab's memory. After 5 minutes without input the tab reloads, which drops everything. Copied values are cleared from the clipboard after 30 s (best effort). The browser remembers only *where* the key file is (File System Access handle, Chromium), never its contents.
+Session: decrypted data lives only in the tab's memory. After 5 minutes without input the tab reloads, which drops everything. Copied values are cleared from the clipboard after 30 s (best effort). The browser remembers only *where* each key file is (File System Access handle, Chromium), never its contents.
+
+### What the browser stores
+
+- **IndexedDB:** one file handle per key id.
+- **localStorage** (`vault-prefs-v1`): the list of workspaces opened in this browser (workspace name, your name and role, key file name, key id), the sidebar state and, per workspace, the opaque ids of expanded folders and of the last place visited. No keys and no decrypted folder or entry names. "Forget on this device" on the unlock screen removes an entry.
+- **sessionStorage:** the key id chosen in the workspace switcher, for the one reload that locks the tab.
 
 ## Rate limits
 
 Workers rate-limit bindings in `wrangler.jsonc`, keyed by client IP and counted per Cloudflare location:
 
-- `RL_GENERAL` — 600 requests per minute per IP, static files and API together.
-- `RL_SENSITIVE` — 10 requests per minute per IP and path on `/api/setup`, `/api/invite/check`, `/api/invite/redeem`.
+- `RL_GENERAL` — 150 requests per 10 seconds per IP, static files and API together.
+- `RL_SENSITIVE` — 10 requests per minute per IP and path on `/api/workspaces`, `/api/invite/check`, `/api/invite/redeem`.
 
-Tokens are 256-bit, so the limits are there to protect the request and D1 quota, not to stop guessing. A limited API call gets a signed `429` with `Retry-After: 60`; an unsigned one would trip the MITM warning. Request bodies are read with an 8 MB cap and dropped as soon as they exceed it. A member can hold at most 50 open access requests.
+Tokens are 256-bit, so the limits are there to save D1 reads and CPU under a flood, not to stop guessing. The counters are eventually consistent: measured on production, a 54 req/s flood from one IP had 40% of its requests refused, and a short burst can pass before the counters catch up. A limited request still counts as a Worker invocation, so protecting the account's request quota needs a rate limiting rule on the zone (WAF), which runs before the Worker. A limited API call gets a signed `429` with `Retry-After` (10 or 60 seconds); an unsigned one would trip the MITM warning. The client waits out and retries the short general limit, so a burst such as re-keying many folders completes. Request bodies are read with an 8 MB cap and dropped as soon as they exceed it. A member can hold at most 50 open access requests.
 
 ## Known limitations
 
-- The web-delivered client must be trusted (see MITM section).
+- The web-delivered client must be trusted (see MITM section). [VERIFY.md](VERIFY.md) describes how the hosted build is tied to this repository and what that check cannot cover.
+- Workspace creation is open and the owner's email is not verified; abuse is bounded by rate limits and a per-workspace size limit (20,000 nodes).
 - An admin removing access relies on the 14-day rotation to cut off a device that cached folder keys.
 - Rollback: the server could serve an older ciphertext version of a record; it cannot forge one.
 - Revision authorship and the audit log are server-side metadata.

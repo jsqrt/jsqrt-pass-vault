@@ -4,4 +4,3 @@ dist
 .wrangler
 *.vaultkey
 .env
-.setup-token.txt

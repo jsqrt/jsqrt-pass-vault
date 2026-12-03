@@ -172,3 +172,16 @@ h2.sub { margin: 0; font-size: 13px; font-weight: 600; }
 .kv .gone { text-decoration: line-through; color: var(--mute); }
 .spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #D0D0D0; border-top-color: var(--ink); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* landing, workspace list, static pages */
+.center-screen.top { justify-content: flex-start; }
+.known { width: 100%; display: flex; align-items: center; gap: 6px; }
+.known .keypick { flex: 1; min-width: 0; }
+.side .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.foot-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; }
+.foot-links a { text-decoration: none; }
+.foot-links a:hover { text-decoration: underline; }
+.doc { width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 10px; line-height: 1.65; font-size: 14px; animation: vIn .4s ease; }
+.doc h2 { margin: 18px 0 0; font-size: 16px; font-weight: 600; }
+.doc p { margin: 0; }
+.doc a { text-decoration: none; }

@@ -1,7 +1,7 @@
-// Remembers *where* the key file is (a File System Access handle), never its contents.
+// Remembers *where* each key file is (a File System Access handle per key id), never its contents.
 // Supported in Chromium browsers; elsewhere the user picks the file each time.
 
-const DB = 'vault-local', STORE = 'handles', KEY = 'keyfile';
+const DB = 'vault-local', STORE = 'handles';
 
 function idb(): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
@@ -22,11 +22,12 @@ async function tx<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequ
 
 export const fsSupported = () => typeof (window as any).showOpenFilePicker === 'function';
 
-export async function rememberedHandle(): Promise<any | null> {
+export async function handleFor(keyId: string): Promise<any | null> {
   if (!fsSupported()) return null;
-  try { return (await tx('readonly', (s) => s.get(KEY))) ?? null; } catch { return null; }
+  try { return (await tx('readonly', (s) => s.get(keyId))) ?? null; } catch { return null; }
 }
-export async function forgetHandle() { try { await tx('readwrite', (s) => s.delete(KEY)); } catch { /* ignore */ } }
+export async function saveHandle(keyId: string, handle: any) { try { await tx('readwrite', (s) => s.put(handle, keyId)); } catch { /* ignore */ } }
+export async function forgetHandle(keyId: string) { try { await tx('readwrite', (s) => s.delete(keyId)); } catch { /* ignore */ } }
 
 export async function pickKeyFile(): Promise<{ text: string; name: string; handle?: any } | null> {
   if (fsSupported()) {
@@ -36,7 +37,6 @@ export async function pickKeyFile(): Promise<{ text: string; name: string; handl
         excludeAcceptAllOption: false, multiple: false,
       });
       const file = await handle.getFile();
-      await tx('readwrite', (s) => s.put(handle, KEY));
       return { text: await file.text(), name: file.name, handle };
     } catch (e: any) {
       if (e?.name === 'AbortError') return null;

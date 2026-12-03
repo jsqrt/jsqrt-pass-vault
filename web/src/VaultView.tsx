@@ -3,18 +3,22 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Icon, Menu, Modal, toast, copyText, initials, ago, when, errMsg } from './ui';
 import { totp } from './crypto';
 import type { Vault, Entry, Folder, Field, Revision, StatusState, DirUser } from './vault';
+import { knownKeys, wsPrefs, setWsPrefs } from './prefs';
 
 export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'new' | 'edit' } | { page: 'members' } | { page: 'templates' };
 export const go = (hash: string) => { location.hash = hash; };
 const STATUS: Record<StatusState, string> = { ok: 'Up to date', review: 'Needs review', broken: 'Not working' };
 
 // ---------------------------------------------------------------- sidebar
-export function Sidebar({ v, route, refresh, onHide, onLock }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void }) {
-  const [open, setOpen] = useState<Record<string, boolean>>(() => {
+export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch }: { v: Vault; route: Route; refresh: () => Promise<void>; onHide: () => void; onLock: () => void; onSwitch: (keyId: string) => void }) {
+  const [open, setOpenState] = useState<Record<string, boolean>>(() => {
     const o: Record<string, boolean> = {};
+    for (const id of wsPrefs(v.workspace.id).open ?? []) if (v.folders.has(id)) o[id] = true;
     if (route.page === 'vault' && route.folder) for (const f of v.path(route.folder)) o[f.id] = true;
     return o;
   });
+  const setOpen = (o: Record<string, boolean>) => { setOpenState(o); setWsPrefs(v.workspace.id, { open: Object.keys(o).filter((id) => o[id]) }); };
+  const others = knownKeys().filter((k) => k.keyId !== v.me.keyId);
   const [q, setQ] = useState('');
   const [drop, setDrop] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState(false);
@@ -74,7 +78,13 @@ export function Sidebar({ v, route, refresh, onHide, onLock }: { v: Vault; route
     <aside class="side" aria-label="Folders">
       <div class="row" style={{ gap: '4px', padding: '0 2px' }}>
         <button class="ib" aria-label="Hide folders" onClick={onHide}><Icon n="panel" s={18} /></button>
-        <span class="grow" style={{ fontWeight: 600, fontSize: '15px', paddingLeft: '4px' }}>Vault</span>
+        <span class="grow name" style={{ fontWeight: 600, fontSize: '15px', paddingLeft: '4px' }} title={v.workspace.name}>{v.workspace.name}</span>
+        <Menu label="Switch workspace" items={[
+          ...others.map((k) => ({ label: `${k.workspaceName} · ${k.role}`, onClick: () => onSwitch(k.keyId) })),
+          others.length ? null : undefined,
+          { label: 'Open another key file', onClick: onLock },
+          { label: 'Create a workspace', onClick: () => { go('#/new'); location.reload(); } },
+        ].filter((x) => x !== undefined) as any} />
         {v.isAdmin && <button class="ib" aria-label="New folder" title="New folder" onClick={() => setNewFolder(true)}><Icon n="folder" s={17} /></button>}
         <button class="ib" aria-label="New entry" title="New entry" disabled={!cur || !v.canOpen(cur)} onClick={() => go(`#/f/${cur}/new`)}><Icon n="plus" s={18} /></button>
       </div>
@@ -98,6 +108,7 @@ export function Sidebar({ v, route, refresh, onHide, onLock }: { v: Vault; route
         {v.isAdmin && <a class="navlink" href="#/templates"><Icon n="template" s={15} />Templates</a>}
         {v.isAdmin && <a class="navlink" href="#/members"><Icon n="users" s={15} />Members &amp; keys</a>}
         <button class="navlink" onClick={onLock}><Icon n="lock" s={15} />Lock now</button>
+        <a class="navlink" href="#/disclaimer"><Icon n="shield" s={15} />Disclaimer</a>
         <div class="row gap12" style={{ padding: '8px 10px 2px' }}>
           <span class="avatar dark">{initials(v.me.name)}</span>
           <span class="col grow small" style={{ lineHeight: 1.3 }}><b style={{ fontWeight: 500, fontSize: '13px' }}>{v.me.name}</b>

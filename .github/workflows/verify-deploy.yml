@@ -1,0 +1,61 @@
+name: Deployed build verified
+
+# Deployment itself is done by Cloudflare Workers Builds, which is connected to this repository through
+# Cloudflare's GitHub App and builds every push to main. This workflow holds no Cloudflare credentials:
+# it runs the tests, waits for the site to report this commit, rebuilds it here and compares every
+# served file with that independent build.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-deploy
+  cancel-in-progress: true
+
+env:
+  SITE: https://pass.jsqrt.com
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Retries every 15 s for up to 20 minutes: the commit check fails until Cloudflare has deployed this push.
+      - name: Wait for the site to serve this commit and compare it with this build
+        run: node scripts/verify-live.mjs "$SITE"
+        env:
+          VERIFY_ATTEMPTS: 80
+      - name: Summary
+        run: |
+          {
+            echo "### ${SITE} serves \`${GITHUB_SHA}\`"
+            echo
+            echo "Every file served by the site is byte-identical to a build of this commit made in this run."
+            echo
+            echo '```json'
+            cat dist/version.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

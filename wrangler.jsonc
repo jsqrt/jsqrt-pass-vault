@@ -23,7 +23,7 @@
   ],
   // Per-IP limits, counted per Cloudflare location. RL_SENSITIVE is keyed by IP and path.
   "ratelimits": [
-    { "name": "RL_GENERAL", "namespace_id": "4101", "simple": { "limit": 600, "period": 60 } },
+    { "name": "RL_GENERAL", "namespace_id": "4101", "simple": { "limit": 150, "period": 10 } },
     { "name": "RL_SENSITIVE", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
   ],
   "vars": {

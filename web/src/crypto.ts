@@ -14,6 +14,7 @@ export interface KeyFile {
   format: 'jsqrt-vault-key';
   v: 1;
   origin: string;
+  workspace: { id: string; name: string };
   userId: string;
   keyId: string;
   name: string;
@@ -55,7 +56,7 @@ export async function protectPrivate(privateJwk: JsonWebKey, pass: string): Prom
 export function parseKeyFile(text: string): KeyFile {
   let f: any;
   try { f = JSON.parse(text); } catch { throw new Error('This is not a Vault key file.'); }
-  if (f?.format !== 'jsqrt-vault-key' || f.v !== 1 || !f.publicJwk || !f.serverKey || !f.trustRoot) throw new Error('This is not a Vault key file.');
+  if (f?.format !== 'jsqrt-vault-key' || f.v !== 1 || !f.publicJwk || !f.serverKey || !f.trustRoot || !f.workspace?.id) throw new Error('This is not a Vault key file.');
   return f as KeyFile;
 }
 
@@ -131,12 +132,12 @@ export async function issueCert(issuer: Identity, userId: string, keyId: string,
 }
 
 export async function buildKeyFile(p: {
-  userId: string; name: string; role: Role; isRecovery: boolean; label: string;
+  workspace: { id: string; name: string }; userId: string; name: string; role: Role; isRecovery: boolean; label: string;
   pair: { publicJwk: PubJwk; privateJwk: JsonWebKey; keyId: string };
   serverKey: PubJwk; trustRoot: { keyId: string; publicJwk: PubJwk }; passphrase?: string;
 }): Promise<KeyFile> {
   const f: KeyFile = {
-    format: 'jsqrt-vault-key', v: 1, origin: location.origin, userId: p.userId, keyId: p.pair.keyId,
+    format: 'jsqrt-vault-key', v: 1, origin: location.origin, workspace: p.workspace, userId: p.userId, keyId: p.pair.keyId,
     name: p.name, role: p.role, isRecovery: p.isRecovery, label: p.label, publicJwk: p.pair.publicJwk,
     serverKey: p.serverKey, trustRoot: p.trustRoot, issuedAt: new Date().toISOString(),
   };

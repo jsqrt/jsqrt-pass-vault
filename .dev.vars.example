@@ -1,0 +1,6 @@
+# Local secrets for `wrangler dev`. Copy to .dev.vars (ignored by git) or just run `npm test`, which creates it.
+# Generate the key with: npm run gen:server-key
+SERVER_SIGNING_JWK={"kty":"EC","crv":"P-256","x":"…","y":"…","d":"…"}
+APP_ORIGIN=http://localhost:8787
+# Optional: without it invites are shown as a link to send by hand.
+# RESEND_API_KEY=

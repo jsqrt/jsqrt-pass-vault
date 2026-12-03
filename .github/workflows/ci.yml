@@ -1,0 +1,26 @@
+name: CI
+
+# Typecheck, build and the end-to-end protocol test on every pull request and on branches other than main.
+# main runs the same checks in verify-deploy.yml. Protect main with this check as required, so that only
+# tested pull requests reach it: Cloudflare deploys every push to main without waiting for these tests.
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test

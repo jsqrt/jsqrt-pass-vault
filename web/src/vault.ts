@@ -48,6 +48,7 @@ export function templateNode(name: string, fields: [string, FieldType, boolean][
 export class Vault {
   me!: { keyId: string; userId: string; role: Role; name: string };
   dirScope!: string;
+  workspace!: { id: string; name: string };
   keys = new Map<string, ScopeKey>();
   folders = new Map<string, Folder>();
   templates = new Map<string, Template>();
@@ -65,7 +66,7 @@ export class Vault {
 
   async load() {
     const me = await call('GET', '/api/me');
-    this.me = me.me; this.dirScope = me.dirScope;
+    this.me = me.me; this.dirScope = me.dirScope; this.workspace = me.workspace;
     const sync = await call('GET', '/api/sync');
     this.keys.clear(); this.folders.clear(); this.templates.clear(); this.entries.clear(); this.users.clear();
     for (const u of sync.users) this.users.set(u.id, u);
@@ -390,7 +391,7 @@ export class Vault {
     }
     await call('POST', '/api/keys', { userId: user.id, publicJwk: pair.publicJwk, cert, label, grants });
     return buildKeyFile({
-      userId: user.id, name: user.name, role: user.role, isRecovery: false, label, pair,
+      workspace: this.id.file.workspace, userId: user.id, name: user.name, role: user.role, isRecovery: false, label, pair,
       serverKey: this.id.file.serverKey, trustRoot: this.id.file.trustRoot, passphrase,
     });
   }

@@ -1,5 +1,5 @@
 // End-to-end protocol test: runs the real browser crypto/vault code in Node against `wrangler dev`.
-// Usage: BASE=http://localhost:8787 SETUP_TOKEN=dev-setup-token npx tsx test/e2e.ts   (on a fresh local DB)
+// Usage: BASE=http://localhost:8787 npx tsx test/e2e.ts   (on a fresh local DB)
 const BASE = process.env.BASE || 'http://localhost:8787';
 (globalThis as any).location = { origin: BASE };
 const realFetch = globalThis.fetch;
@@ -22,32 +22,37 @@ const rejects = async (p: Promise<unknown>, msg: string, match?: RegExp | Functi
 };
 const as = async (kf: any) => { const id = await C.openIdentity(kf); api.setIdentity(id); await api.pinServerKey(kf.serverKey); const v = new V.Vault(id); await v.load(); return v; };
 
-// ---- setup
+// ---- anyone can create a workspace
 const h = await api.hello();
-ok(!h.setup, 'fresh server reports not set up');
 await api.pinServerKey(h.serverKey);
-const userId = C.randomId(16);
-const owner = await C.generateKeyPair(), recovery = await C.generateKeyPair();
-const trustRoot = { keyId: owner.keyId, publicJwk: owner.publicJwk };
-const ownerKf = await C.buildKeyFile({ userId, name: 'George S.', role: 'owner', isRecovery: false, label: 'Laptop', pair: owner, serverKey: h.serverKey, trustRoot });
-const recKf = await C.buildKeyFile({ userId, name: 'George S.', role: 'owner', isRecovery: true, label: 'Recovery', pair: recovery, serverKey: h.serverKey, trustRoot });
-const ownerId = await C.openIdentity(ownerKf);
-const dir = await C.newScopeKey(C.randomId(16));
-const nodes = [];
-for (const t of V.DEFAULT_TEMPLATES) { const id = C.randomId(16); nodes.push({ id, kind: 'template', ct: await C.seal(dir, `node:${id}`, V.templateNode(t.name, t.fields, userId)) }); }
-const setupBody = {
-  token: process.env.SETUP_TOKEN || 'dev-setup-token', name: 'George S.', email: 'george@example.com', userId, label: 'Laptop',
-  owner: { publicJwk: owner.publicJwk, cert: await C.issueCert(ownerId, userId, owner.keyId, 'owner', false) },
-  recovery: { publicJwk: recovery.publicJwk, cert: await C.issueCert(ownerId, userId, recovery.keyId, 'owner', true) },
-  dir: { id: dir.id, grants: { [owner.keyId]: await C.wrapFor(dir, owner), [recovery.keyId]: await C.wrapFor(dir, recovery) }, nodes },
-};
-await rejects(api.call('POST', '/api/setup', { ...setupBody, token: 'wrong' }, { auth: false }), 'setup rejects wrong token', /Invalid setup token/);
-await api.call('POST', '/api/setup', setupBody, { auth: false });
-await rejects(api.call('POST', '/api/setup', setupBody, { auth: false }), 'setup cannot run twice', /Already set up/);
+
+async function createWorkspace(workspaceName: string, name: string, email: string) {
+  const userId = C.randomId(16), workspace = { id: C.randomId(16), name: workspaceName };
+  const owner = await C.generateKeyPair(), recovery = await C.generateKeyPair();
+  const common = { workspace, userId, name, role: 'owner' as const, serverKey: h.serverKey, trustRoot: { keyId: owner.keyId, publicJwk: owner.publicJwk } };
+  const ownerKf = await C.buildKeyFile({ ...common, isRecovery: false, label: 'Laptop', pair: owner });
+  const recKf = await C.buildKeyFile({ ...common, isRecovery: true, label: 'Recovery', pair: recovery });
+  const ownerId = await C.openIdentity(ownerKf);
+  const dir = await C.newScopeKey(C.randomId(16));
+  const nodes = [];
+  for (const t of V.DEFAULT_TEMPLATES) { const id = C.randomId(16); nodes.push({ id, kind: 'template', ct: await C.seal(dir, `node:${id}`, V.templateNode(t.name, t.fields, userId)) }); }
+  const body = {
+    workspaceId: workspace.id, workspaceName, name, email, userId, label: 'Laptop',
+    owner: { publicJwk: owner.publicJwk, cert: await C.issueCert(ownerId, userId, owner.keyId, 'owner', false) },
+    recovery: { publicJwk: recovery.publicJwk, cert: await C.issueCert(ownerId, userId, recovery.keyId, 'owner', true) },
+    dir: { id: dir.id, grants: { [owner.keyId]: await C.wrapFor(dir, owner), [recovery.keyId]: await C.wrapFor(dir, recovery) }, nodes },
+  };
+  return { body, ownerKf, recKf };
+}
+const first = await createWorkspace('Acme', 'Alice A.', 'alice@example.com');
+const { ownerKf, recKf } = first;
+await rejects(api.call('POST', '/api/workspaces', { ...first.body, workspaceName: ' ' }, { auth: false }), 'a workspace needs a name', /name required/i);
+await api.call('POST', '/api/workspaces', first.body, { auth: false });
+await rejects(api.call('POST', '/api/workspaces', first.body, { auth: false }), 'the same workspace cannot be created twice', /Could not create/);
 
 // ---- owner works with folders and entries
 let gv = await as(ownerKf);
-ok(gv.me.role === 'owner' && gv.templates.size === 6, 'owner unlocks; 6 default templates decrypted');
+ok(gv.me.role === 'owner' && gv.templates.size === 6 && gv.workspace.name === 'Acme', 'owner unlocks; 6 default templates decrypted');
 ok(gv.untrustedKeys.length === 0, 'all keys chain to the trust root');
 const clients = await gv.createFolder('Clients', null); await gv.load();
 const atlantic = await gv.createFolder('Atlantic Foods', clients); await gv.load();
@@ -68,6 +73,24 @@ let revs = await gv.revisions(eid);
 ok(revs.length === 1 && revs[0].edits === 3 && revs[0].changed.includes('Port'), 'edits by same author within 30 min merge into one revision');
 const raw = await api.call('GET', '/api/sync');
 ok(!JSON.stringify(raw).includes('s3cret') && !JSON.stringify(raw).includes('Hosting') && !JSON.stringify(raw).includes('ftp.example'), 'server payload contains no plaintext names or secrets');
+
+// ---- a second workspace is isolated from the first
+const second = await createWorkspace('Other Co', 'Alice A.', 'alice@example.com');
+await api.call('POST', '/api/workspaces', second.body, { auth: false });
+const ov = await as(second.ownerKf);
+ok(ov.workspace.name === 'Other Co' && ov.folders.size === 0 && ov.entries.size === 0 && ov.directory.users.length === 1, 'a new workspace starts empty and lists only its own members (same email allowed)');
+const acmeScope = gv.folders.get(hosting)!.scopeId;
+await rejects(api.call('GET', `/api/scopes/${acmeScope}/holders`), 'another workspace cannot list who holds a folder', /Not found/);
+await rejects(api.call('GET', `/api/nodes/${eid}/revisions`), 'another workspace cannot read an entry history', /Not found/);
+await rejects(api.call('POST', '/api/requests', { scopeId: acmeScope, ct: 'AAAA' }), 'another workspace cannot request access to a foreign folder', /Folder not found/);
+await rejects(api.call('POST', `/api/keys/${ownerKf.keyId}/block`, {}), 'another workspace cannot block a foreign key', /Not found/);
+{
+  const otherDir = ov.keys.get(ov.dirScope)!;
+  await rejects(api.call('POST', '/api/grants', { grants: [{ scope_id: ov.dirScope, key_id: ownerKf.keyId, key_version: otherDir.version, wrapped: 'AAAA' }] }), 'a folder cannot be shared with a key from another workspace', /not active/);
+  await rejects(api.call('POST', '/api/nodes/batch', { ops: [{ op: 'delete', id: eid, ver: 1 }] }), 'another workspace cannot delete a foreign entry', /No access/);
+}
+ok((await ov.rotations()).length === 0 && (await ov.auditLog()).every((a: any) => a.action === 'workspace.create'), 'rotations and audit log are per workspace');
+gv = await as(ownerKf);
 
 // ---- stale write
 const stale = new V.Vault(gv.id); await stale.load();
@@ -186,7 +209,7 @@ api.setIdentity(await C.openIdentity(ownerKf));
 await rejects(api.call('GET', '/api/sync'), 'blocked owner key is refused', /blocked/i);
 
 // ---- limits (last: they use up this IP's allowance)
-const big = await realFetch(BASE + '/api/setup', { method: 'POST', headers: { 'X-Nonce': C.randomId(16), 'Content-Type': 'application/json' }, body: 'a'.repeat(9_000_000) });
+const big = await realFetch(BASE + '/api/workspaces', { method: 'POST', headers: { 'X-Nonce': C.randomId(16), 'Content-Type': 'application/json' }, body: 'a'.repeat(9_000_000) });
 ok(big.status === 413, 'oversized body is refused');
 api.setIdentity(null);
 let limited: any = null, allowed = 0;

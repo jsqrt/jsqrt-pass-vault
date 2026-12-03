@@ -1,42 +1,75 @@
-# Vault — corporate password manager
+# Vault — team password manager
 
-End-to-end encrypted password vault for a small team, running on Cloudflare Workers + D1 at **https://pass.jsqrt.com**.
+[![Deployed build verified](https://github.com/jsqrt/jsqrt-pass-vault/actions/workflows/verify-deploy.yml/badge.svg)](https://github.com/jsqrt/jsqrt-pass-vault/actions/workflows/verify-deploy.yml)
+[![Live site matches repository](https://github.com/jsqrt/jsqrt-pass-vault/actions/workflows/verify-live.yml/badge.svg)](https://github.com/jsqrt/jsqrt-pass-vault/actions/workflows/verify-live.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-- **No master password.** Every device has its own key file (ECDSA/ECDH P-256). The owner generates key files for members and hands them over outside the app. Any key can be blocked.
+End-to-end encrypted password vault for small teams, running on Cloudflare Workers + D1.
+Hosted instance: **https://pass.jsqrt.com** — anyone can create a workspace there, or you can [run your own](docs/DEPLOY.md).
+
+> Vault has not been audited by an independent security firm. Read the [disclaimer](https://pass.jsqrt.com/#/disclaimer) before relying on it.
+
+- **Workspaces.** Anyone can create a workspace and becomes its owner. People can belong to several workspaces and switch between them; each workspace is isolated from the others.
+- **No master password.** Every device has its own key file (ECDSA/ECDH P-256) per workspace. The owner generates key files for members and hands them over outside the app. Any key can be blocked.
 - **Zero-knowledge server.** Folder names, tree structure, order, timestamps, templates and secrets are encrypted in the browser (AES-256-GCM). D1 stores only ciphertext plus the minimum metadata needed for access control.
 - **MITM warning.** Every API response is signed by the server; the key file pins the server's public key. A mismatch blocks unlocking and shows a red warning with both fingerprints.
 - **Folders and templates.** Nested folders with inherited access, drag & drop, templates for entries (FTP, SSH, database, …) built in a template builder. Templates are versioned.
 - **History.** Full edit history per entry, merged into 30-minute windows per author, rendered with the template version that was in force.
-- **Roles.** Owner (you) · Admin · Editor. Request-access flow for folders you can see but not open.
-- **No server cache.** `Cache-Control: no-store` on every response, no KV, no Cache API.
+- **Roles.** Owner · Admin · Editor. Request-access flow for folders you can see but not open.
+- **Revocation.** Blocking a key queues its folders for re-keying, which runs automatically the next time an admin unlocks.
+- **No server cache, no cookies, no third-party requests.**
+
+## Is the site running this code?
+
+The hosted instance is built and deployed by Cloudflare Workers Builds, connected to this repository through Cloudflare's GitHub App: every push to `main` goes live, and nothing else does. Each build embeds its commit; the site shows it in the footer and publishes [`/version.json`](https://pass.jsqrt.com/version.json) with the SHA-384 of every file it serves. After each push, and again every day, GitHub Actions — which holds no Cloudflare credentials — rebuilds that commit independently and compares the live files byte for byte. That is what the two badges above report.
+
+Check it yourself:
+
+```bash
+git checkout "$(curl -s https://pass.jsqrt.com/version.json | jq -r .commit)"
+npm ci && npm run build
+npm run verify:live -- https://pass.jsqrt.com
+```
+
+[docs/VERIFY.md](docs/VERIFY.md) explains what this proves and what it cannot.
+
+**Server signing key of pass.jsqrt.com:** `2CCE FC78 DF68 AFA5 BF26 48CF EFB9 A6B6`
+The "Create a workspace" screen shows the fingerprint the server presents; it should be this one. It is a public key fingerprint, safe to publish — its value is that you can compare it with a source the server does not control, such as this file.
+
+## Layout
 
 ```
 web/        Preact SPA (Vite) — all crypto happens here
   src/crypto.ts    key files, AES-GCM, ECDH key wrapping, certificates, TOTP
   src/api.ts       signed requests, response-signature verification (MITM check)
   src/vault.ts     decrypted data model, folders/entries/templates/grants/rotation
-worker/     Cloudflare Worker — API + static assets + security headers
+  src/prefs.ts     interface preferences in localStorage (no secrets)
+worker/     Cloudflare Worker — API + static assets + security headers + rate limits
 shared/     protocol helpers used by both sides
 migrations/ D1 schema
-test/       end-to-end protocol test (46 checks) against `wrangler dev`
-docs/       SECURITY.md (crypto & threat model) · DEPLOY.md (first deploy & operations)
+test/       end-to-end protocol test (53 checks) against `wrangler dev`
+scripts/    server key generation, local test runner, live-site verification
+docs/       SECURITY.md (crypto & threat model) · DEPLOY.md (self-hosting) · VERIFY.md
 ```
 
 ## Develop
 
 ```bash
 npm install
-npm run gen:server-key > /tmp/k.json         # prints fingerprint to stderr
-printf 'SERVER_SIGNING_JWK=%s\nSETUP_TOKEN=dev-setup-token\nAPP_ORIGIN=http://localhost:8787\n' "$(cat /tmp/k.json)" > .dev.vars
-npm run db:migrate:local
-npm run dev                                   # http://localhost:8787
-npm run test:e2e                              # on a fresh local DB
+npm test          # fresh local D1 + wrangler dev + 53 protocol checks
+npm run dev       # http://localhost:8787
 ```
 
-## Deploy
+`npm test` creates `.dev.vars` with a throwaway server key on first run (see `.dev.vars.example`).
 
-See [docs/DEPLOY.md](docs/DEPLOY.md). Short version: `wrangler secret put SERVER_SIGNING_JWK`, `SETUP_TOKEN`, `RESEND_API_KEY`, then `npm run deploy`, then open `/#/setup` once to create the owner and recovery keys.
+## Self-host
 
-## Feature flags
+See [docs/DEPLOY.md](docs/DEPLOY.md). Short version: create a D1 database, put its id and your domain into `wrangler.jsonc`, `wrangler secret put SERVER_SIGNING_JWK` (and optionally `RESEND_API_KEY`), then `npm run deploy`.
 
-`PASSPHRASE_UI` in `web/src/crypto.ts` — off. When on, the unlock screen always shows a passphrase field and the owner can protect generated key files with a passphrase (PBKDF2-SHA256, 600k iterations). Loading a passphrase-protected key file already works with the flag off.
+## Security
+
+Design and threat model: [docs/SECURITY.md](docs/SECURITY.md). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

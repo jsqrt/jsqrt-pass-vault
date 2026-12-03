@@ -5,7 +5,7 @@ export class MitmError extends Error {
   constructor(public expected: string, public received: string) { super('Server signature mismatch'); }
 }
 export class ApiError extends Error {
-  constructor(public status: number, msg: string) { super(msg); }
+  constructor(public status: number, msg: string, public retryAfter?: number) { super(msg); }
 }
 
 let identity: Identity | null = null;
@@ -19,7 +19,19 @@ export async function pinServerKey(jwk: PubJwk) {
 export function setIdentity(id: Identity | null) { identity = id; }
 
 /** Every API call: random nonce, request signed with the device key, response signature checked against the pinned server key. */
+/** A short general rate limit (a burst of calls, e.g. re-keying many folders) is waited out and retried; longer ones are reported. */
+const RETRY_WITHIN_S = 15, MAX_RETRIES = 4;
 export async function call<T = any>(method: 'GET' | 'POST', path: string, body?: unknown, opts: { auth?: boolean } = {}): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await callOnce<T>(method, path, body, opts); }
+    catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 429 || !e.retryAfter || e.retryAfter > RETRY_WITHIN_S || attempt >= MAX_RETRIES) throw e;
+      await new Promise((r) => setTimeout(r, e.retryAfter! * 500 + Math.random() * 500));
+    }
+  }
+}
+
+async function callOnce<T>(method: 'GET' | 'POST', path: string, body: unknown, opts: { auth?: boolean }): Promise<T> {
   const auth = opts.auth ?? true;
   const nonce = randomId(16);
   const text = body === undefined ? '' : JSON.stringify(body);
@@ -45,12 +57,12 @@ export async function call<T = any>(method: 'GET' | 'POST', path: string, body?:
   }
   let data: any;
   try { data = JSON.parse(raw); } catch { throw new ApiError(res.status, 'Unexpected server response'); }
-  if (!res.ok) throw new ApiError(res.status, data?.error || `Error ${res.status}`);
+  if (!res.ok) throw new ApiError(res.status, data?.error || `Error ${res.status}`, Number(res.headers.get('Retry-After')) || undefined);
   return data as T;
 }
 
 /** First contact: fetch server key (TOFU during setup) and, if a key is pinned, prove the server holds the pinned key. */
-export async function hello(): Promise<{ setup: boolean; serverKey: PubJwk; time: number; serverFp: string }> {
+export async function hello(): Promise<{ serverKey: PubJwk; time: number; serverFp: string }> {
   const nonce = randomId(16);
   const res = await fetch('/api/hello', { headers: { 'X-Nonce': nonce }, cache: 'no-store', credentials: 'omit' });
   const raw = await res.text();
