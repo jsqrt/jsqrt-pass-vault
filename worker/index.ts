@@ -454,6 +454,17 @@ route('POST', '/api/scopes/:id/rotate', true, async (c, p) => {
     db.prepare('UPDATE scopes SET key_version=? WHERE id=?').bind(v, p.id),
     db.prepare('DELETE FROM grants WHERE scope_id=?').bind(p.id),
   ];
+  // The folder's name is sealed with the key being replaced, so its tree node is re-written in the same batch.
+  if (b.folder) {
+    const fo = b.folder, dirScope = await dirScopeOf(c);
+    if (!isId(fo.id) || !isB64(fo.ct)) fail(400, 'Bad folder');
+    const cur = await db.prepare('SELECT scope_id, kind, ver FROM nodes WHERE id=?').bind(fo.id).first<any>();
+    if (!cur || cur.kind !== 'folder' || cur.scope_id !== dirScope) fail(400, 'Bad folder');
+    if (cur.ver !== fo.ver) fail(409, 'Changed by someone else — reload');
+    const dv = await db.prepare('SELECT key_version FROM scopes WHERE id=?').bind(dirScope).first<any>();
+    if (fo.kv !== dv?.key_version) fail(409, 'Folder key was rotated — reload');
+    stmts.push(db.prepare('UPDATE nodes SET ct=?, ver=ver+1 WHERE id=? AND ver=?').bind(fo.ct, fo.id, fo.ver));
+  }
   for (const [kid, w] of Object.entries(grants)) {
     if (!isId(kid) || !isB64(w)) fail(400, 'Bad grant');
     stmts.push(db.prepare(`INSERT INTO grants (scope_id,key_id,key_version,wrapped) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE id=? AND ws_id=? AND status='active')`).bind(p.id, kid, v, w, kid, ws(c)));

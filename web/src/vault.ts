@@ -57,6 +57,10 @@ export class Vault {
   directory: { users: DirUser[]; keys: DirKey[] } = { users: [], keys: [] };
   untrustedKeys: string[] = [];
   allScopes = new Map<string, { kind: string }>();
+  /** Every folder's real place in the tree, including folders this device cannot open (their names stay unknown). */
+  private tree = new Map<string, { parentId: string | null; scopeId: string }>();
+  /** Folders still stored the old way, with the name readable by every member; re-sealed at an admin's next unlock. */
+  private legacyFolders = new Set<string>();
 
   constructor(public id: Identity) {}
 
@@ -69,6 +73,7 @@ export class Vault {
     this.me = me.me; this.dirScope = me.dirScope; this.workspace = me.workspace;
     const sync = await call('GET', '/api/sync');
     this.keys.clear(); this.folders.clear(); this.templates.clear(); this.entries.clear(); this.users.clear();
+    this.tree.clear(); this.legacyFolders.clear();
     for (const u of sync.users) this.users.set(u.id, u);
     for (const s of sync.scopes) {
       try { this.keys.set(s.id, await unwrap(this.id, s.id, s.gver, s.wrapped)); } catch { console.warn('cannot unwrap scope', s.id); }
@@ -78,10 +83,24 @@ export class Vault {
       if (!sk) continue;
       try {
         const d = await open(sk, `node:${n.id}`, n.ct);
-        if (n.kind === 'folder') this.folders.set(n.id, { ...d, id: n.id, ver: n.ver });
-        else if (n.kind === 'template') this.templates.set(n.id, { ...d, id: n.id, ver: n.ver });
+        if (n.kind === 'folder') {
+          this.tree.set(n.id, { parentId: d.parentId ?? null, scopeId: d.scopeId });
+          // The name is sealed with the folder's own key: without access the folder stays out of the tree entirely.
+          const fk = this.keys.get(d.scopeId);
+          if (!fk) continue;
+          let name: string;
+          if (d.sealedName) name = (await open(fk, `fname:${n.id}`, d.sealedName)).name;
+          else { name = d.name; this.legacyFolders.add(n.id); }
+          this.folders.set(n.id, { id: n.id, ver: n.ver, name, parentId: d.parentId ?? null, order: d.order, scopeId: d.scopeId, createdAt: d.createdAt });
+        } else if (n.kind === 'template') this.templates.set(n.id, { ...d, id: n.id, ver: n.ver });
         else this.entries.set(n.id, { ...d, id: n.id, ver: n.ver, scopeId: n.scope_id });
       } catch { console.warn('cannot decrypt node', n.id); }
+    }
+    // A folder whose parent this device cannot open is shown under its nearest visible ancestor (or at the top).
+    for (const f of this.folders.values()) {
+      let p = f.parentId, hops = 0;
+      while (p && !this.folders.has(p) && hops++ < 1000) p = this.tree.get(p)?.parentId ?? null;
+      f.parentId = p && this.folders.has(p) ? p : null;
     }
     await this.loadDirectory();
   }
@@ -160,6 +179,14 @@ export class Vault {
     const ct = await seal(this.dirKey(), `node:${id}`, data);
     return { op: 'put', id, scope_id: this.dirScope, kind, ver, kv: this.dirKey().version, ct };
   }
+  /** A folder's place in the tree is readable by every member; its name only with the folder's own key. */
+  private async putFolder(id: string, ver: number, f: Omit<Folder, 'id' | 'ver'>, fk = this.keys.get(f.scopeId)) {
+    if (!fk) throw new Error('No access to this folder.');
+    const { name, ...rest } = f;
+    return this.putDir('folder', id, ver, { ...rest, sealedName: await seal(fk, `fname:${id}`, { name }) });
+  }
+  /** Where a folder really is; `Folder.parentId` is where this device shows it. */
+  private realParent(id: string) { return this.tree.get(id)?.parentId ?? null; }
 
   async holders(scopeId: string): Promise<string[]> {
     const r = await call('GET', `/api/scopes/${scopeId}/holders`);
@@ -181,22 +208,23 @@ export class Vault {
     const grants: Record<string, string> = {};
     for (const r of recipients.values()) grants[r.keyId] = await wrapFor(sk, r);
     const order = this.children(parentId).length;
-    const op = await this.putDir('folder', id, 0, { name, parentId, order, scopeId: sk.id, createdAt: Date.now() });
+    const op = await this.putFolder(id, 0, { name, parentId, order, scopeId: sk.id, createdAt: Date.now() }, sk);
     await call('POST', '/api/nodes/batch', { newScopes: [{ id: sk.id, grants }], ops: [op] });
     return id;
   }
 
   async updateFolder(f: Folder, patch: Partial<Pick<Folder, 'name' | 'parentId' | 'order'>>) {
-    const next = { ...f, ...patch };
+    const next = { ...f, parentId: this.realParent(f.id), ...patch };
     if (patch.parentId !== undefined && patch.parentId) {
       if (patch.parentId === f.id || this.descendants(f.id).some((d) => d.id === patch.parentId)) throw new Error('A folder cannot be moved into itself.');
     }
     const { id, ver, ...data } = next;
-    await call('POST', '/api/nodes/batch', { ops: [await this.putDir('folder', id, ver, data)] });
+    await call('POST', '/api/nodes/batch', { ops: [await this.putFolder(id, ver, data)] });
   }
 
   async deleteFolder(f: Folder) {
     if (this.children(f.id).length || this.folderEntries(f.id).length) throw new Error('Folder is not empty.');
+    if ([...this.tree.values()].some((t) => t.parentId === f.id)) throw new Error('Folder contains subfolders you cannot open.');
     await call('POST', '/api/nodes/batch', { ops: [{ op: 'delete', id: f.id, ver: f.ver }] });
   }
 
@@ -311,11 +339,6 @@ export class Vault {
     }
     return [...byUser.values()].sort((a, b) => ['owner', 'admin', 'editor'].indexOf(a.user.role) - ['owner', 'admin', 'editor'].indexOf(b.user.role));
   }
-  async requestAccess(folderId: string, message: string) {
-    const f = this.folders.get(folderId)!;
-    const rid = uid();
-    await call('POST', '/api/requests', { scopeId: f.scopeId, ct: await seal(this.dirKey(), `req:${f.scopeId}:${this.me.userId}`, { message, folderId, rid }) });
-  }
   async requests() {
     const r = await call('GET', '/api/requests');
     const out = [];
@@ -334,6 +357,7 @@ export class Vault {
 
   /** Re-key one folder: new AES key, every node and revision re-encrypted in this browser, wrapped for current holders. */
   async rotateScope(scopeId: string) {
+    await this.load(); // fresh directory key and folder versions: an earlier rotation may have changed both
     const old = this.keys.get(scopeId);
     if (!old) throw new Error('You do not hold this folder.');
     const dump = await call('GET', `/api/scopes/${scopeId}/dump`);
@@ -344,7 +368,25 @@ export class Vault {
     const holders = new Set<string>([...dump.holders, ...this.ownerKeys().map((k) => k.keyId)]);
     const grants: Record<string, string> = {};
     for (const k of this.trustedKeys((k) => holders.has(k.id))) grants[k.keyId] = await wrapFor(sk, k);
-    await call('POST', `/api/scopes/${scopeId}/rotate`, { fromVersion: dump.keyVersion, nodes, revisions, grants });
+    // The folder's name is sealed with this key, so it is re-sealed in the same write.
+    const f = scopeId === this.dirScope ? undefined : this.folderByScope(scopeId);
+    let folder;
+    if (f) { const { id, ver, ...data } = f; const op = await this.putFolder(id, ver, { ...data, parentId: this.realParent(id) }, sk); folder = { id, ver, kv: op.kv, ct: op.ct }; }
+    await call('POST', `/api/scopes/${scopeId}/rotate`, { fromVersion: dump.keyVersion, nodes, revisions, grants, folder });
+  }
+
+  /** Folders created before names were sealed per folder: re-seal the ones this admin can open. Returns how many. */
+  async sealFolderNames(): Promise<number> {
+    if (!this.isAdmin) return 0;
+    const ops = [];
+    for (const id of this.legacyFolders) {
+      const f = this.folders.get(id);
+      if (!f) continue;
+      const { ver, id: _id, ...data } = f;
+      ops.push(await this.putFolder(id, ver, { ...data, parentId: this.realParent(id) }));
+    }
+    if (ops.length) { await call('POST', '/api/nodes/batch', { ops }); await this.load(); }
+    return ops.length;
   }
 
   /**

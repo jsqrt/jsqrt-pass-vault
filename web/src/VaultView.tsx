@@ -172,8 +172,7 @@ export function VaultMain({ v, route, refresh }: { v: Vault; route: Extract<Rout
   const entry = route.entry ? v.entries.get(route.entry) : undefined;
   useEffect(() => { setHistory(false); }, [route.entry]);
 
-  if (!folder) return <Home v={v} />;
-  if (!v.canOpen(folder.id)) return <Locked v={v} f={folder} />;
+  if (!folder) return <Home v={v} />; // also a folder this device cannot open: it is not in the tree at all
   if (route.mode === 'new' || (route.mode === 'edit' && entry)) return <EntryEditor v={v} folder={folder} entry={route.mode === 'edit' ? entry : undefined} refresh={refresh} />;
 
   return (
@@ -207,27 +206,6 @@ function Home({ v }: { v: Vault }) {
 function Crumbs({ v, folder }: { v: Vault; folder: Folder }) {
   const p = v.path(folder.id);
   return <nav class="crumbs" aria-label="Breadcrumb">{p.map((f, i) => <span key={f.id} class="row" style={{ gap: '4px' }}>{i > 0 && <span aria-hidden="true">/</span>}<button onClick={() => go(`#/f/${f.id}`)}>{f.name}</button></span>)}</nav>;
-}
-
-function Locked({ v, f }: { v: Vault; f: Folder }) {
-  const [msg, setMsg] = useState('');
-  const [sent, setSent] = useState(false);
-  useEffect(() => { v.requests().then((r) => setSent(r.some((x) => x.scope_id === f.scopeId))).catch(() => {}); }, [f.id]);
-  return (
-    <main class="main">
-      <Crumbs v={v} folder={f} />
-      <div class="empty-state">
-        <Icon n="lock" s={26} />
-        <b style={{ color: 'var(--ink)', fontSize: '16px' }}>You don't have access to “{f.name}”</b>
-        {sent ? <span>Request sent. An admin will review it.</span> : (
-          <>
-            <input class="input" style={{ maxWidth: '420px' }} placeholder="Why do you need access? (optional)" aria-label="Reason" value={msg} onInput={(e) => setMsg((e.target as HTMLInputElement).value)} />
-            <button class="btn primary" onClick={async () => { try { await v.requestAccess(f.id, msg); setSent(true); toast('Access requested'); } catch (e) { toast(errMsg(e), true); } }}>Request access</button>
-          </>
-        )}
-      </div>
-    </main>
-  );
 }
 
 function FolderHeader({ v, f, refresh, onShare }: { v: Vault; f: Folder; refresh: () => Promise<void>; onShare: () => void }) {

@@ -11,7 +11,7 @@ One deployment hosts many workspaces. Anyone can create one; the creator's first
 | Device key | P-256, one key pair used as ECDSA (sign) and ECDH (decrypt) | key file on the device, browser memory while unlocked | authenticates every API request; unwraps folder keys |
 | Recovery key | same | offline, owner only | second owner key; opens everything if the main device is lost |
 | Folder key ("scope") | AES-256-GCM, random 32 bytes | wrapped per device in D1 | encrypts entries and their revisions |
-| Directory key | AES-256-GCM | wrapped for every device | encrypts the folder tree, templates and access-request messages |
+| Directory key | AES-256-GCM | wrapped for every device | encrypts the shape of the folder tree (which folder sits where, order), templates and access-request messages |
 | Server signing key | ECDSA P-256 | Worker secret `SERVER_SIGNING_JWK` | signs every API response |
 
 The server never sees a private key or a folder key. A device key file contains: the private key, the public key, the workspace id and name, the user id, role, the pinned **server public key**, and the pinned **trust root** (the owner's public key).
@@ -49,6 +49,7 @@ It detects a party that terminates TLS (corporate proxy with its own CA, rogue C
 - Cryptographic: without the wrapped folder key the data is unreadable even if a server check is bypassed.
 - Inheritance: granting a folder grants all its subfolders; a new subfolder is wrapped for everyone who holds its parent.
 - Every new folder key is wrapped for all owner keys (enforced by the server), so the owner can never be locked out.
+- Folder names are sealed with the folder's own key (AAD `fname:<id>`), not the directory key, so a member sees only the folders they can open; a shared subfolder whose parent they cannot open appears at the top level. What every member can still work out from the directory is how many folders exist and how they nest. Rotating a folder key re-seals its name in the same write. Folders created before this change had names readable by every member; they are re-sealed the next time an admin who can open them unlocks Vault, but the names were visible until then.
 
 ## Revocation
 

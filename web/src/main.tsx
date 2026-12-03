@@ -137,6 +137,9 @@ function App() {
     // Folders left behind by a blocked key are re-keyed now, before anything is shown or edited.
     try { const n = await v.rotatePending(); if (n) toast(`${n} folder ${n === 1 ? 'key' : 'keys'} rotated after a blocked key`); }
     catch (e) { if (e instanceof MitmError) { setIdentity(null); return false; } toast(errMsg(e), true); }
+    // Folders from before per-folder names: their names are re-sealed so members without access stop seeing them.
+    try { await v.sealFolderNames(); }
+    catch (e) { if (e instanceof MitmError) { setIdentity(null); return false; } toast(errMsg(e), true); }
     setVault(v); setBoot('ready'); setMitm(null);
     const here = parse(location.hash);
     const last = wsPrefs(v.workspace.id).last;

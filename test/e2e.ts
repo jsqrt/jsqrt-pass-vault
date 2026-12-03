@@ -126,13 +126,17 @@ ok(!JSON.stringify(await api.call('GET', '/api/directory')).includes('"d"'), 'se
 // ---- Bob
 let bv = await as(bobKf);
 ok(bv.entries.get(eid)?.values[val('Password')] === 'n3w', 'Bob decrypts entries in inherited subfolder');
-ok(!bv.canOpen(finance) && bv.folders.has(finance), 'Bob sees Finance in the tree but cannot open it');
+ok(!bv.canOpen(finance) && !bv.folders.has(finance), 'Bob does not see Finance at all');
+{
+  const fn = (await api.call('GET', '/api/sync')).nodes.find((n: any) => n.id === finance);
+  const d = await C.open(bv.keys.get(bv.dirScope)!, `node:${finance}`, fn.ct);
+  ok(d.sealedName && d.name === undefined && !JSON.stringify(d).includes('Finance'), "Finance's name cannot be read with the directory key every member holds");
+}
 await rejects(bv.createFolder('Hack', null), 'editor cannot create folders', /Insufficient role/);
 e = bv.entries.get(eid)!;
 await bv.saveEntry({ ...e, title: 'Production FTP (main)' }, ['Title']); await bv.load();
 revs = await bv.revisions(eid);
 ok(revs.length === 2 && revs[0].by === bv.me.userId, 'another author starts a new revision');
-await bv.requestAccess(finance, 'Need invoices');
 await rejects(api.call('POST', '/api/requests', { scopeId: C.randomId(16), ct: 'AAAA' }), 'access request for a folder that does not exist is refused', /Folder not found/);
 gv = await as(ownerKf);
 
@@ -155,11 +159,30 @@ await api.call('POST', '/api/invite/redeem', { token: carol1, name: 'Carol' }, {
 await rejects(api.call('POST', '/api/invite/redeem', { token: carol2, name: 'Carol again' }, { auth: false }), 'second invite for a registered email is refused', /already exists/);
 ok((await api.call('GET', `/api/invite/check?t=${carol2}`, undefined, { auth: false })).valid, 'the refused invite stays unused');
 gv = await as(ownerKf);
-const reqs = await gv.requests();
-ok(reqs.length === 1 && reqs[0].message === 'Need invoices', 'owner sees encrypted access request');
-await gv.approve(reqs[0]);
+const payroll = await gv.createFolder('Payroll', finance); await gv.load();
+await gv.grantFolder(payroll, bobUser.id);
 bv = await as(bobKf);
-ok(bv.canOpen(finance), 'Bob can open Finance after approval');
+ok(bv.folders.get(payroll)?.name === 'Payroll' && bv.folders.get(payroll)?.parentId === null && !bv.folders.has(finance),
+  'a subfolder shared without its parent shows at the top level, the parent stays hidden');
+gv = await as(ownerKf);
+await gv.grantFolder(finance, bobUser.id);
+bv = await as(bobKf);
+ok(bv.canOpen(finance) && bv.folders.get(finance)?.name === 'Finance' && bv.folders.get(payroll)?.parentId === finance, 'after Finance is shared Bob sees it, with Payroll inside');
+
+// ---- folders stored before names were sealed per folder are re-sealed at the next admin unlock
+gv = await as(ownerKf);
+{
+  const id = C.randomId(16), sk = await C.newScopeKey(C.randomId(16)), dk = gv.keys.get(gv.dirScope)!;
+  const grants: Record<string, string> = {};
+  for (const k of gv.ownerKeys()) grants[k.keyId] = await C.wrapFor(sk, k);
+  const ct = await C.seal(dk, `node:${id}`, { name: 'Legacy', parentId: null, order: 9, scopeId: sk.id, createdAt: Date.now() });
+  await api.call('POST', '/api/nodes/batch', { newScopes: [{ id: sk.id, grants }], ops: [{ op: 'put', id, scope_id: gv.dirScope, kind: 'folder', ver: 0, kv: dk.version, ct }] });
+  await gv.load();
+  ok(gv.folders.get(id)?.name === 'Legacy' && (await gv.sealFolderNames()) === 1, 'an old-format folder is found and re-sealed');
+  const raw = (await api.call('GET', '/api/sync')).nodes.find((n: any) => n.id === id);
+  ok(!JSON.stringify(await C.open(dk, `node:${id}`, raw.ct)).includes('Legacy') && gv.folders.get(id)?.name === 'Legacy', 'after re-sealing the name is gone from the directory and still readable by the owner');
+  await api.call('POST', '/api/nodes/batch', { ops: [{ op: 'delete', id, ver: gv.folders.get(id)!.ver }] });
+}
 
 // ---- replay & tampering
 api.setIdentity(await C.openIdentity(bobKf));
@@ -190,6 +213,7 @@ ok((await gv.rotations()).length === 0, 'rotation clears the queue');
 await rejects(staleTab.saveEntry({ id: '', folderId: hosting, title: 'Written with the old key', templateId: ftp.id, templateVersion: 1, values: {}, status: { state: 'ok', by: gv.me.userId, at: Date.now() }, order: 1 }, []),
   'a tab that still holds the old folder key cannot write', /rotated/);
 ok(gv.entries.get(eid)?.values[val('Password')] === 'n3w' && gv.keys.get(gv.folders.get(hosting)!.scopeId)!.version === 2, 'data re-encrypted under key version 2');
+ok(gv.path(hosting).map((f) => f.name).join('/') === 'Clients/Atlantic Foods/Hosting', 'folder names are re-sealed with the new folder keys');
 ok((await gv.revisions(eid)).length === 2, 'revisions survive rotation');
 
 // ---- recovery key
@@ -204,7 +228,7 @@ ok(ownerRot.length >= 5 && ownerRot.every((r) => r.reason_key_id === ownerKf.key
 const rv2 = await as(recKf); // next sign-in of an admin: pending folders are re-keyed automatically
 ok((await rv2.rotatePending()) === new Set(ownerRot.map((r) => r.scope_id)).size, 'pending rotations run automatically at the next admin sign-in');
 await rv.load();
-ok((await rv.rotations()).length === 0 && rv.entries.get(eid)?.values[val('Password')] === 'n3w' && rv.keys.get(rv.folders.get(hosting)!.scopeId)!.version === 3,
+ok((await rv.rotations()).length === 0 && rv.entries.get(eid)?.values[val('Password')] === 'n3w' && rv.keys.get(rv.folders.get(hosting)!.scopeId)!.version === 3 && rv.folders.get(hosting)?.name === 'Hosting',
   'recovery key re-keys the folders; data readable under key version 3');
 api.setIdentity(await C.openIdentity(ownerKf));
 await rejects(api.call('GET', '/api/sync'), 'blocked owner key is refused', /blocked/i);

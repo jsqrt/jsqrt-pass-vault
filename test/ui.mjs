@@ -269,6 +269,7 @@ await step('template builder saves a new version', async () => {
 let inviteLink = '', bobKey = '';
 await step('owner creates an invite and gets a link', async () => {
   await page.getByRole('button', { name: 'Back to vault' }).click();
+  await newFolder(page, 'Private'); // not shared: the member must not see even its name
   await page.getByRole('link', { name: 'Members & keys' }).click();
   await page.getByRole('button', { name: 'Invite' }).click();
   await label(page, 'Email').fill('bob@example.com');
@@ -308,6 +309,7 @@ await step('member unlocks with the key file: sees shared folders, no admin page
   await bob.goto(BASE);
   await unlockWith(bob, bobKey);
   await treeRow(bob, 'Alpha').waitFor();
+  ok((await bob.locator('.side').getByText('Private').count()) === 0, 'a folder the member has no access to is not shown, name included');
   ok((await bob.getByRole('link', { name: 'Members & keys' }).count()) === 0, 'editor has no Members link');
   ok((await bob.getByRole('button', { name: 'New folder' }).count()) === 0, 'editor has no New folder button');
   await treeRow(bob, 'Alpha').click();
