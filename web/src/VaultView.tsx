@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Icon, Menu, Modal, toast, copyText, initials, ago, when, errMsg } from './ui';
 import { totp } from './crypto';
 import type { Vault, Entry, Folder, Field, Revision, StatusState, DirUser } from './vault';
-import { knownKeys, wsPrefs, setWsPrefs } from './prefs';
+import { knownKeys, wsPrefs, setWsPrefs, keyTag, lookalike } from './prefs';
 import { preloadHandles } from './keystore';
 
 export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'new' | 'edit' } | { page: 'members' } | { page: 'templates' };
@@ -109,7 +109,7 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFil
         <button class="ib" aria-label="Hide folders" onClick={onHide}><Icon n="panel" s={18} /></button>
         <span class="grow name" style={{ fontWeight: 600, fontSize: '15px', paddingLeft: '4px' }} title={v.workspace.name}>{v.workspace.name}</span>
         <Menu label="Switch workspace" items={[
-          ...others.map((k) => ({ label: `${k.workspaceName} · ${k.role}`, onClick: () => onSwitch(k.keyId) })),
+          ...others.map((k) => ({ label: `${k.workspaceName} · ${k.role}${lookalike(knownKeys(), k) ? ` · key ${keyTag(k.keyId)}` : ''}`, onClick: () => onSwitch(k.keyId) })),
           others.length ? null : undefined,
           { label: 'Open another key file', onClick: onOpenFile },
           { label: 'Create a workspace', onClick: () => { go('#/new'); location.reload(); } },

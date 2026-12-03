@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  SITE: https://pass.jsqrt.com
+  SITE: https://vault.jsqrt.com
 
 jobs:
   test:

@@ -5,9 +5,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 End-to-end encrypted password vault for small teams, running on Cloudflare Workers + D1.
-Hosted instance: **https://pass.jsqrt.com** — anyone can create a workspace there, or you can [run your own](docs/DEPLOY.md).
+Hosted instance: **https://vault.jsqrt.com** — anyone can create a workspace there, or you can [run your own](docs/DEPLOY.md).
 
-> Vault has not been audited by an independent security firm. Read the [disclaimer](https://pass.jsqrt.com/#/disclaimer) before relying on it.
+> Vault has not been audited by an independent security firm. Read the [disclaimer](https://vault.jsqrt.com/#/disclaimer) before relying on it.
 
 - **Workspaces.** Anyone can create a workspace and becomes its owner. People can belong to several workspaces and switch between them; each workspace is isolated from the others.
 - **No master password.** Every device has its own key file (ECDSA/ECDH P-256) per workspace. The owner generates key files for members and hands them over outside the app. Any key can be blocked.
@@ -21,19 +21,19 @@ Hosted instance: **https://pass.jsqrt.com** — anyone can create a workspace th
 
 ## Is the site running this code?
 
-The hosted instance is built and deployed by Cloudflare Workers Builds, connected to this repository through Cloudflare's GitHub App: every push to `main` goes live, and nothing else does. Each build embeds its commit; the site shows it in the footer and publishes [`/version.json`](https://pass.jsqrt.com/version.json) with the SHA-384 of every file it serves. After each push, and again every day, GitHub Actions — which holds no Cloudflare credentials — rebuilds that commit independently and compares the live files byte for byte. That is what the two badges above report.
+The hosted instance is built and deployed by Cloudflare Workers Builds, connected to this repository through Cloudflare's GitHub App: every push to `main` goes live, and nothing else does. Each build embeds its commit; the site shows it in the footer and publishes [`/version.json`](https://vault.jsqrt.com/version.json) with the SHA-384 of every file it serves. After each push, and again every day, GitHub Actions — which holds no Cloudflare credentials — rebuilds that commit independently and compares the live files byte for byte. That is what the two badges above report.
 
 Check it yourself:
 
 ```bash
-git checkout "$(curl -s https://pass.jsqrt.com/version.json | jq -r .commit)"
+git checkout "$(curl -s https://vault.jsqrt.com/version.json | jq -r .commit)"
 npm ci && npm run build
-npm run verify:live -- https://pass.jsqrt.com
+npm run verify:live -- https://vault.jsqrt.com
 ```
 
 [docs/VERIFY.md](docs/VERIFY.md) explains what this proves and what it cannot.
 
-**Server signing key of pass.jsqrt.com:** `2CCE FC78 DF68 AFA5 BF26 48CF EFB9 A6B6`
+**Server signing key of vault.jsqrt.com:** `2CCE FC78 DF68 AFA5 BF26 48CF EFB9 A6B6`
 The "Create a workspace" screen shows the fingerprint the server presents; it should be this one. It is a public key fingerprint, safe to publish — its value is that you can compare it with a source the server does not control, such as this file.
 
 ## Layout

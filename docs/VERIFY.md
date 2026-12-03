@@ -11,10 +11,10 @@
 
 ```bash
 git clone https://github.com/jsqrt/jsqrt-pass-vault && cd jsqrt-pass-vault
-git checkout "$(curl -s https://pass.jsqrt.com/version.json | jq -r .commit)"
+git checkout "$(curl -s https://vault.jsqrt.com/version.json | jq -r .commit)"
 npm ci
 npm run build
-npm run verify:live -- https://pass.jsqrt.com
+npm run verify:live -- https://vault.jsqrt.com
 ```
 
 `OK — all N files served by the site are byte-identical to this build` means the HTML, JavaScript, CSS and fonts you were sent are exactly what this commit produces. In the browser you can cross-check a single file: the `integrity="sha384-…"` attribute of the script tag in the page source equals the hash listed for that file in `version.json` and in your local `dist/version.json`.

@@ -233,6 +233,19 @@ ok((await rv.rotations()).length === 0 && rv.entries.get(eid)?.values[val('Passw
 api.setIdentity(await C.openIdentity(ownerKf));
 await rejects(api.call('GET', '/api/sync'), 'blocked owner key is refused', /blocked/i);
 
+// ---- the old hostname redirects to the new one, keeping path and query (vars.OLD_HOSTS)
+{
+  // wrangler dev rewrites every request to the first route's host, so the decision is tested directly.
+  const { movedTo } = await import('../worker/index');
+  const env = { OLD_HOSTS: 'pass.jsqrt.com', APP_ORIGIN: 'https://vault.jsqrt.com' };
+  const r = movedTo(new URL('https://pass.jsqrt.com/some/page?x=1'), 'GET', env);
+  ok(r?.status === 301 && r.location === 'https://vault.jsqrt.com/some/page?x=1', `old hostname redirects with path and query (${r?.status} → ${r?.location})`);
+  ok(movedTo(new URL('https://PASS.jsqrt.com/api/keys'), 'POST', env)?.status === 308, 'a non-GET request to the old hostname keeps its method (308)');
+  ok(movedTo(new URL('https://vault.jsqrt.com/'), 'GET', env) === null && movedTo(new URL('https://pass.jsqrt.com/'), 'GET', { APP_ORIGIN: env.APP_ORIGIN }) === null, 'the new hostname, or an instance without OLD_HOSTS, is not redirected');
+  const here = await realFetch(BASE + '/api/hello', { headers: { 'X-Nonce': C.randomId(16) }, redirect: 'manual' });
+  ok(here.status === 200, 'the current hostname is not redirected');
+}
+
 // ---- limits (last: they use up this IP's allowance)
 const big = await realFetch(BASE + '/api/workspaces', { method: 'POST', headers: { 'X-Nonce': C.randomId(16), 'Content-Type': 'application/json' }, body: 'a'.repeat(9_000_000) });
 ok(big.status === 413, 'oversized body is refused');

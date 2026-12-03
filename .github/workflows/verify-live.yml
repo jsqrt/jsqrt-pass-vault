@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  SITE: https://pass.jsqrt.com
+  SITE: https://vault.jsqrt.com
 
 jobs:
   verify:

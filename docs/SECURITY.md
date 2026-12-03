@@ -28,7 +28,7 @@ Each device key carries a certificate `ECDSA(owner key, "VAULT-CERT|user|keyId|r
 ## Requests and responses
 
 - **Request:** headers `X-Key-Id`, `X-Ts`, `X-Nonce` (128-bit random), `X-Sig = ECDSA(device key, method|path|ts|nonce|SHA-256(body))`. The Worker rejects clock skew > 120 s, unknown/blocked keys and replayed nonces (stored for 4 minutes in D1).
-- **Response:** `X-Vault-Sig = ECDSA(server key, nonce|status|SHA-256(body))`. The browser verifies it with the key pinned in the key file. On unlock it additionally fetches `/api/hello` and checks that the advertised server key equals the pinned one.
+- **Response:** `X-Vault-Sig = ECDSA(server key, nonce|status|SHA-256(body))`. The browser verifies it with the key pinned in the key file. On unlock it additionally fetches `/api/hello` and checks that the advertised server key equals the pinned one. A key file records the address it was made at; one from another address is accepted only when this server signs with the key pinned in that file, which is what lets files made at pass.jsqrt.com open at vault.jsqrt.com.
 
 ### What the MITM warning does and does not cover
 It detects a party that terminates TLS (corporate proxy with its own CA, rogue CA, compromised DNS) **and** tries to answer API calls, because it cannot produce valid signatures. It does **not** protect against an attacker who controls the Worker itself, because a web app's JavaScript is served by the same server (a modified bundle could skip the check). Closing that gap requires shipping the client separately (signed PWA / browser extension / desktop app) — deliberately postponed.

@@ -6,7 +6,11 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "pass.jsqrt.com", "custom_domain": true }],
+  // vault.jsqrt.com is the address; pass.jsqrt.com (the old one) stays attached only to redirect to it.
+  "routes": [
+    { "pattern": "vault.jsqrt.com", "custom_domain": true },
+    { "pattern": "pass.jsqrt.com", "custom_domain": true }
+  ],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
@@ -27,7 +31,8 @@
     { "name": "RL_SENSITIVE", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
   ],
   "vars": {
-    "APP_ORIGIN": "https://pass.jsqrt.com",
+    "APP_ORIGIN": "https://vault.jsqrt.com",
+    "OLD_HOSTS": "pass.jsqrt.com",
     "MAIL_FROM": "Vault <vault@jsqrt.com>"
   },
   "observability": { "enabled": true, "head_sampling_rate": 1 }

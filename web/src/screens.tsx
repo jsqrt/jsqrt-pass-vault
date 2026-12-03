@@ -6,8 +6,8 @@ import {
   downloadKeyFile, PASSPHRASE_UI, type KeyFile, type Identity,
 } from './crypto';
 import { DEFAULT_TEMPLATES, templateNode } from './vault';
-import { handleFor, saveHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs, HandleError, NeedsClick } from './keystore';
-import { knownKeys, rememberKey, forgetKey, getPrefs, pendingSwitch, clearSwitch, wasLocked, setNoRegrant, type KnownKey } from './prefs';
+import { handleFor, claimHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs, HandleError, NeedsClick } from './keystore';
+import { knownKeys, rememberKey, forgetKey, keyTag, lookalike, getPrefs, pendingSwitch, clearSwitch, wasLocked, setNoRegrant, type KnownKey } from './prefs';
 
 function Logo() {
   return <div class="logo"><Icon n="lock" s={22} w={2} c="#fff" /></div>;
@@ -46,9 +46,14 @@ const roleName = (r: string) => r[0].toUpperCase() + r.slice(1);
 
 /** Opens a key file: checks it belongs to this site and that the server proves it holds the pinned key. */
 export async function unlockKeyFile(kf: KeyFile, fileName: string, pass?: string): Promise<Identity> {
-  if (kf.origin !== location.origin) throw new Error(`This key belongs to ${kf.origin}.`);
   await pinServerKey(kf.serverKey);
-  await hello(); // throws MitmError when the server cannot sign with the pinned key
+  try { await hello(); } // throws MitmError when the server cannot sign with the pinned key
+  catch (e) {
+    // A key file made at another address is accepted when this server signs with the key pinned in it: that is the
+    // same instance under a new address (pass.jsqrt.com → vault.jsqrt.com). Otherwise it belongs to another site.
+    if (e instanceof MitmError && kf.origin !== location.origin) throw new Error(`This key belongs to ${kf.origin}.`);
+    throw e;
+  }
   const id = await openIdentity(kf, pass);
   rememberKey(kf, fileName);
   return id;
@@ -80,7 +85,7 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
     const r = await pickKeyFile(startIn);
     if (!r) return null;
     const kf = load(r.text, r.name);
-    if (kf && r.handle) await saveHandle(kf.keyId, r.handle);
+    if (kf && r.handle) { await claimHandle(kf.keyId, r.handle); setKnown(knownKeys()); }
     if (kf) setSel(null);
     return kf ? { kf, name: r.name } : null;
   };
@@ -111,6 +116,8 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
         if (read) {
           const kf = load(read.text, read.name);
           if (!kf) return;
+          // The file may hold a newer key than the one remembered for it (saved over): drop the stale entries.
+          if ((await claimHandle(kf.keyId, handle)).length) setKnown(knownKeys());
           f = { kf, name: read.name };
         } else {
           // Not readable (refused, dismissed, moved, or never remembered): ask for the file in this same click,
@@ -167,7 +174,7 @@ export function Unlock({ onUnlocked, mitm }: { onUnlocked: (id: Identity) => voi
             <button key={k.keyId} class={`keypick${!file && sel === k.keyId ? ' loaded' : ''}`} aria-pressed={!file && sel === k.keyId} onClick={() => pick(k.keyId)}>
               <span class="ki"><Icon n="key" s={18} /></span>
               <span class="col grow gap4"><span style={{ fontWeight: 500, overflowWrap: 'anywhere' }}>{k.workspaceName}</span>
-                <span class="small muted">{roleName(k.role)} · {k.userName} · {k.fileName}</span></span>
+                <span class="small muted">{roleName(k.role)} · {k.userName} · {k.fileName}{lookalike(known, k) ? ` · key ${keyTag(k.keyId)}` : ''}</span></span>
             </button>
           ))}
           <button class={`keypick${file ? ' loaded' : ''}`} onClick={choose}>
@@ -243,7 +250,7 @@ export function CreateWorkspace({ onDone }: { onDone: (id: Identity) => void }) 
     try {
       const r = canSaveAs() ? await saveKeyFileAs(JSON.stringify(kf, null, 2), name) : null;
       if (canSaveAs() && !r) return; // dialog dismissed: nothing was saved
-      if (r && which === 'owner') { await saveHandle(kf.keyId, r.handle); setOwnerFileName(r.name); } // the recovery key is meant to leave this device
+      if (r && which === 'owner') { await claimHandle(kf.keyId, r.handle); setOwnerFileName(r.name); } // the recovery key is meant to leave this device
       if (!r) downloadKeyFile(kf, name);
       setSaved((s) => ({ ...s, [which]: true }));
     } catch (e) { setErr(errMsg(e)); }

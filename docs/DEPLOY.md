@@ -1,12 +1,12 @@
 # Deploy and operate
 
-This is how to run your own instance. The hosted instance at pass.jsqrt.com is deployed the same way, by CI (section 4).
+This is how to run your own instance. The hosted instance at vault.jsqrt.com is deployed the same way, by CI (section 4).
 
 ## 1. Prerequisites
 
 - A Cloudflare account with a zone for your domain.
 - A D1 database: `npx wrangler d1 create jsqrt-pass-vault`.
-- In `wrangler.jsonc`: put the new `database_id`, your hostname in `routes` and in `vars.APP_ORIGIN`, and your sender in `vars.MAIL_FROM`. The values in the repository belong to the hosted instance.
+- In `wrangler.jsonc`: put the new `database_id`, your hostname in `routes` and in `vars.APP_ORIGIN`, and your sender in `vars.MAIL_FROM`. If the instance moves to a new hostname, keep the old one in `routes` and list it in `vars.OLD_HOSTS`: requests to it are redirected, and key files made at the old address keep working because they pin the same server key. The values in the repository belong to the hosted instance.
 - Optional: a Resend account with your domain verified for sending. Without `RESEND_API_KEY` invites still work: the app shows the link to send by hand.
 
 ## 2. Secrets

@@ -1,6 +1,8 @@
 // Remembers *where* each key file is (a File System Access handle per key id), never its contents.
 // Supported in Chromium browsers; elsewhere the user picks the file each time.
 
+import { forgetKey } from './prefs';
+
 const DB = 'vault-local', STORE = 'handles';
 
 function idb(): Promise<IDBDatabase> {
@@ -28,6 +30,27 @@ export async function handleFor(keyId: string): Promise<any | null> {
 }
 export async function saveHandle(keyId: string, handle: any) { cache.set(keyId, handle); try { await tx('readwrite', (s) => s.put(handle, keyId)); } catch { /* ignore */ } }
 export async function forgetHandle(keyId: string) { cache.delete(keyId); try { await tx('readwrite', (s) => s.delete(keyId)); } catch { /* ignore */ } }
+
+/**
+ * Remembers the file of this key and forgets every other key remembered at the same file: that file now holds
+ * this key, so those entries are stale. Typical case: a workspace created twice under the same name, where the
+ * second key file was saved over the first. Returns the key ids that were forgotten.
+ */
+export async function claimHandle(keyId: string, handle: any): Promise<string[]> {
+  const stale: string[] = [];
+  if (typeof handle?.isSameEntry === 'function') {
+    let ids: IDBValidKey[] = [];
+    try { ids = await tx('readonly', (s) => s.getAllKeys()); } catch { /* ignore */ }
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === keyId) continue;
+      const h = await handleFor(id);
+      try { if (h && (await handle.isSameEntry(h))) stale.push(id); } catch { /* not comparable: keep it */ }
+    }
+  }
+  await saveHandle(keyId, handle);
+  for (const id of stale) { await forgetHandle(id); forgetKey(id); }
+  return stale;
+}
 
 // Handles loaded ahead of time, so a click can ask for file access at once: browsers only show that prompt
 // while the click is still "fresh", and reading IndexedDB first could take longer than they allow.

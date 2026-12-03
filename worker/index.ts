@@ -11,6 +11,7 @@ export interface Env {
   RESEND_API_KEY?: string;    // secret
   MAIL_FROM: string;
   APP_ORIGIN: string;
+  OLD_HOSTS?: string;      // comma-separated former hostnames: every request to them is redirected to APP_ORIGIN
   RL_GENERAL: RateLimit;   // per IP, every request
   RL_SENSITIVE: RateLimit; // per IP and path, unauthenticated token endpoints
 }
@@ -609,10 +610,22 @@ async function readBody(req: Request): Promise<string> {
   return dec.decode(all);
 }
 
+/**
+ * The site moved: a request to a former hostname goes to the same path and query on APP_ORIGIN (the browser keeps
+ * the #fragment, so invite links keep working). 308 keeps the method of a non-GET request.
+ */
+export function movedTo(url: URL, method: string, env: Pick<Env, 'OLD_HOSTS' | 'APP_ORIGIN'>): { location: string; status: number } | null {
+  const old = (env.OLD_HOSTS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!old.includes(url.hostname.toLowerCase())) return null;
+  return { location: new URL(url.pathname + url.search, env.APP_ORIGIN).toString(), status: method === 'GET' || method === 'HEAD' ? 301 : 308 };
+}
+
 // ---------- entry ----------
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
+    const moved = movedTo(url, req.method, env);
+    if (moved) return harden(Response.redirect(moved.location, moved.status));
     if (url.protocol === 'http:' && env.APP_ORIGIN.startsWith('https://')) {
       url.protocol = 'https:';
       return harden(Response.redirect(url.toString(), 301));

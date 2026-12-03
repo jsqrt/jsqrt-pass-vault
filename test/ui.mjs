@@ -2,7 +2,7 @@
 // Usage: npm run test:ui      (uses an installed Edge or Chrome; set PW_CHANNEL=chrome|msedge|chromium to choose,
 //        or PW_BROWSER=firefox after npx playwright-core install firefox)
 import { chromium, firefox } from 'playwright-core';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -366,6 +366,21 @@ await step('after a switch the unlock screen lists both workspaces', async () =>
   await unlockWith(page, acme.owner);
   await treeRow(page, 'Alpha').waitFor();
 });
+await step('a key file made at the old address opens here; one pinned to another server is refused', async () => {
+  const kf = JSON.parse(readFileSync(acme.owner, 'utf8'));
+  const moved = join(dir, 'moved.vaultkey'), foreign = join(dir, 'foreign.vaultkey');
+  writeFileSync(moved, JSON.stringify({ ...kf, origin: 'https://pass.example' }));
+  writeFileSync(foreign, JSON.stringify({ ...kf, origin: 'https://pass.example', serverKey: kf.trustRoot.publicJwk }));
+  await page.getByRole('button', { name: 'Lock now' }).click();
+  const [c1] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: /^Unlock/ }).click()]);
+  await c1.setFiles(foreign);
+  await page.getByText('This key belongs to https://pass.example.').waitFor();
+  ok(!(await page.locator('.side').isVisible()), 'a key file pinned to another server does not unlock');
+  const [c2] = await Promise.all([page.waitForEvent('filechooser'), page.locator('.keypick:not([aria-pressed])').click()]);
+  await c2.setFiles(moved);
+  await page.getByRole('button', { name: /^Unlock/ }).click();
+  await treeRow(page, 'Alpha').waitFor();
+});
 
 // ---- remembered key file: unlock without choosing a file (Chromium only: needs the File System Access API)
 if (!FIREFOX) {
@@ -427,6 +442,16 @@ if (!FIREFOX) {
     await auto.getByRole('button', { name: 'Forget Auto Co on this device' }).click();
     await auto.locator('.keypick[aria-pressed]', { hasText: 'Auto Co' }).waitFor({ state: 'detached', timeout: 5000 });
     await auto.locator('.keypick[aria-pressed]', { hasText: 'Auto Two' }).waitFor();
+  });
+  await step('a workspace created twice under one name is listed once (the second key file was saved over the first)', async () => {
+    await createSaved(auto, 'Twin Co');
+    await createSaved(auto, 'Twin Co');
+    await auto.getByRole('button', { name: 'Lock now' }).click();
+    await auto.getByRole('button', { name: 'Unlock Twin Co' }).waitFor();
+    const n = await auto.locator('.keypick[aria-pressed]', { hasText: 'Twin Co' }).count();
+    if (n !== 1) throw new Error(`listed ${n} times`);
+    await auto.getByRole('button', { name: 'Unlock Twin Co' }).click();
+    await auto.locator('.side .name', { hasText: 'Twin Co' }).first().waitFor({ timeout: 10000 });
   });
   await ctx.close();
 

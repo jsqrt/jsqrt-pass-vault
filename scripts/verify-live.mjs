@@ -2,14 +2,14 @@
 //
 //   git checkout <commit shown on the site>   # see <site>/version.json
 //   npm ci && npm run build
-//   node scripts/verify-live.mjs https://pass.jsqrt.com
+//   node scripts/verify-live.mjs https://vault.jsqrt.com
 //
 // Every file the build produced is downloaded from the site and its SHA-384 is compared with the local one.
 // Exit code 0 means the site serves exactly this build. See docs/VERIFY.md for what this does and does not prove.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-const site = (process.argv[2] || process.env.SITE || 'https://pass.jsqrt.com').replace(/\/+$/, '');
+const site = (process.argv[2] || process.env.SITE || 'https://vault.jsqrt.com').replace(/\/+$/, '');
 const attempts = Number(process.env.VERIFY_ATTEMPTS || 1); // a fresh deployment can take a moment to reach every location
 const sha384 = (buf) => 'sha384-' + createHash('sha384').update(buf).digest('base64');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

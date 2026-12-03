@@ -48,6 +48,11 @@ export function setNoRegrant() { write({ ...read(), noRegrant: true }); }
 export function knownKeys(): KnownKey[] {
   return [...read().known].sort((a, b) => b.lastUsed - a.lastUsed);
 }
+/** Short key id, as shown in the sidebar. */
+export const keyTag = (keyId: string) => `${keyId.slice(0, 4)}·${keyId.slice(4, 8)}`;
+/** Another remembered key that would look the same in a list (e.g. two workspaces with the same name). */
+export const lookalike = (all: KnownKey[], k: KnownKey) =>
+  all.some((o) => o.keyId !== k.keyId && o.workspaceName === k.workspaceName && o.userName === k.userName && o.role === k.role);
 export function rememberKey(kf: KeyFile, fileName: string) {
   const p = read();
   const entry: KnownKey = {

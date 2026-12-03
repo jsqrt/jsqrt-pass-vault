@@ -12,7 +12,7 @@ import { Members } from './Members';
 import { Templates } from './Templates';
 import { Icon, ToastHost, toast, errMsg } from './ui';
 import { getPrefs, setSide as saveSide, wsPrefs, setWsPrefs, requestSwitch, markLocked, rememberKey, setNoRegrant } from './prefs';
-import { cachedHandle, handleFor, readHandle, pickKeyFile, saveHandle, forgetHandle, NeedsClick, HandleError } from './keystore';
+import { cachedHandle, handleFor, readHandle, pickKeyFile, claimHandle, forgetHandle, NeedsClick, HandleError } from './keystore';
 
 const IDLE_MS = 5 * 60 * 1000;
 let leaving = false; // set just before the reload that locks the tab, so nothing is saved on the way out
@@ -101,7 +101,7 @@ function App() {
   const openPicked = async (r: { text: string; name: string; handle?: any }) => {
     let kf;
     try { kf = parseKeyFile(r.text); } catch (e) { toast(errMsg(e), true); return; }
-    if (r.handle) await saveHandle(kf.keyId, r.handle);
+    if (r.handle) await claimHandle(kf.keyId, r.handle);
     try {
       const id = await unlockKeyFile(kf, r.name);
       location.hash = '';
