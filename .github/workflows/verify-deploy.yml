@@ -21,6 +21,8 @@ env:
 
 jobs:
   test:
+    # The hosted instance is checked from this repository only; forks have nothing deployed there.
+    if: github.repository == 'jsqrt/jsqrt-pass-vault'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +36,8 @@ jobs:
       - run: npm test
 
   verify:
+    # The hosted instance is checked from this repository only; forks have nothing deployed there.
+    if: github.repository == 'jsqrt/jsqrt-pass-vault'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

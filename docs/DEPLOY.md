@@ -77,4 +77,4 @@ If you fork, change `SITE` in `verify-deploy.yml` and `verify-live.yml` to your 
 
 ## 7. Local development
 
-`npm test` runs 53 protocol checks (workspaces and their isolation, inheritance, revisions, templates, invites, replay, MITM detection, blocking, rotation, recovery, rate limits) against `wrangler dev` with a fresh local database.
+`npm test` runs 62 protocol checks (workspaces and their isolation, inheritance, revisions, templates, invites, replay, MITM detection, blocking, rotation, recovery, rate limits) against `wrangler dev` with a fresh local database.

@@ -6,7 +6,7 @@ Thanks for looking into Vault.
 
 ```bash
 npm install
-npm test         # fresh local database, local server, 53 protocol checks
+npm test         # fresh local database, local server, 62 protocol checks
 npm run dev      # http://localhost:8787
 ```
 
@@ -24,6 +24,10 @@ Node.js 22 is what CI uses. No Cloudflare account is needed for local work.
 ## What gets deployed
 
 Merging to `main` deploys to the hosted instance and CI then verifies the live site against the build (see `docs/VERIFY.md`). Keep the build reproducible: nothing time- or machine-dependent may end up in the bundle.
+
+## Conduct
+
+Be kind and stay on topic; see the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Security issues
 
