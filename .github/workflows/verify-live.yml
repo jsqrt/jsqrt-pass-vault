@@ -15,6 +15,8 @@ env:
 
 jobs:
   verify:
+    # The hosted instance is checked from this repository only; forks have nothing deployed there.
+    if: github.repository == 'jsqrt/jsqrt-pass-vault'
     runs-on: ubuntu-latest
     steps:
       - name: Read the commit the site says it runs

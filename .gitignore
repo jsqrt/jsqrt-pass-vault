@@ -4,3 +4,5 @@ dist
 .wrangler
 *.vaultkey
 .env
+# A separate project kept next to this one locally; it has its own repository.
+tracker/
