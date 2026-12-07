@@ -26,7 +26,7 @@ jobs:
           echo "Site reports commit: $commit"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "The site does not report a commit from this repository."; exit 1; }
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.live.outputs.commit }}
           fetch-depth: 0
