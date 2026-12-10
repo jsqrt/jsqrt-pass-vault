@@ -42,7 +42,6 @@ It detects a party that terminates TLS (corporate proxy with its own CA, rogue C
 | opaque folder ids, which device can open which folder id | timestamps and authors inside entries, history snapshots |
 | number of entries per folder id, ciphertext sizes | access-request messages |
 | audit log of write operations (who, IP, when, opaque target id) | |
-| for a share by email: the recipient's address, when it ends, how often each secret was opened, the guest's IP | what is shared, unless the server is also given the link (see "Sharing by email") |
 
 ## Access control
 
@@ -51,47 +50,6 @@ It detects a party that terminates TLS (corporate proxy with its own CA, rogue C
 - Inheritance: granting a folder grants all its subfolders; a new subfolder is wrapped for everyone who holds its parent.
 - Every new folder key is wrapped for all owner keys (enforced by the server), so the owner can never be locked out.
 - Folder names are sealed with the folder's own key (AAD `fname:<id>`), not the directory key, so a member sees only the folders they can open; a shared subfolder whose parent they cannot open appears at the top level. What every member can still work out from the directory is how many folders exist and how they nest. Rotating a folder key re-seals its name in the same write. Folders created before this change had names readable by every member; they are re-sealed the next time an admin who can open them unlocks Vault, but the names were visible until then.
-
-## Sharing by email
-
-An admin can let someone outside the workspace read one entry, or a folder with its subfolders, for a fixed time (1 hour, 1 day, 7 days or 30 days; there is no share without an end). This is a deliberately weaker mode than a key file, and everything shared this way is marked in the interface.
-
-**How it is built.** A share has its own AES-256 key. The sharer's browser copies the chosen entries under that key: a listing (title, field names, non-secret values) and one ciphertext per secret field. The share key is stored twice:
-
-- sealed with the key of every covered folder, so any member who holds the folder can keep the copies current. The server refuses to save a shared entry unless the write carries its fresh copy;
-- as an escrow for the guest: first encrypted with a key derived (HKDF-SHA256) from a random 256-bit **link secret**, then wrapped with ECDH-ES for the **server key** (the one pinned in every key file, so the browser is not trusting a key it was just handed).
-
-The link is `…/#/s/<share id>.<link secret>`. The guest's browser keeps the secret in the fragment and shows the server only a hash-derived token. After a 6-digit code sent to the share's address (10 minutes, 5 tries, one use, a new one at most every 30 seconds), the server removes its own layer and returns the rest; the browser removes the layer of the link secret and decrypts. Secret values are not in that answer: each is fetched by its own request, which is what the view counter counts. A guest session lasts 5 minutes without a request, is kept only in the tab, and each visit needs a new code.
-
-**What it protects against, and what it does not.**
-
-| Who has | Can read what was shared? |
-|---|---|
-| a copy of the database | no: needs the server key and the link secret |
-| the database and the server key | no: needs the link secret, which is not stored |
-| the link alone (forwarded, leaked) | no: needs a code from the mailbox |
-| the recipient's mailbox | **yes**: it holds the link and receives the codes |
-| the mail provider (Resend) or the running server | **yes**: the link passes through them when it is sent |
-
-So this is one factor, control of the mailbox, plus a server-side gate; it is not zero-knowledge and not two-factor. When the server cannot send email the link is returned to the sharer instead, and passing it on through another channel makes the mailbox alone insufficient.
-
-**Ending.** When the time is up (checked on every request and swept hourly), on revocation, or when a singly shared entry is deleted, the server deletes the escrow, the copies and the sessions. No folder key needs rotating, because the guest never held one. The counters of what was opened stay until an admin dismisses them, and the entry shows that its secrets were seen: those should be changed at their source. A member who once held the folder could have kept the share key, but without a guest session there is no ciphertext to use it on.
-
-**Limits of this version.** A folder share covers the subfolders that existed when it was made; entries added to those folders later are shared, folders added or moved in later are not, and a folder moved out stays shared until the share ends. The view counter counts requests for a secret, not what the guest did with it. A guest cannot pin the server key, so the MITM warning does not apply to them.
-
-## Secure tunnels
-
-A tunnel is the opposite direction of a share by email: someone outside the workspace sends passwords, text and files in, and one email address reads them. Any member can open a tunnel; they choose the reading address and how long the tunnel lasts (1 hour, 1 day, 7 days or 30 days). The tunnel page shows the reading address in full, so the sender sees who will read before typing anything.
-
-**How it is built.** The link is `…/#/t/<tunnel id>.<link secret>`; the same link with `/open` is the reading page. The server keeps a hash-derived token of the secret, and a copy of the secret sealed with the workspace's directory key so the member can copy the link again. For every delivery the sender's browser makes a new AES-256 key, encrypts the text and the list of file names with it, and encrypts each file in pieces of 1 MiB (each bound by AAD to its delivery, file and position). The key goes up as an escrow, exactly like a share's: encrypted with a key derived from the link secret, then wrapped with ECDH-ES for the server key. The sender's page has no key file, so it takes the server key from the server's own answer.
-
-Reading asks for a 6-digit code sent to the tunnel's address (same limits as a share: 10 minutes, 5 tries, one use, one every 30 seconds). After it the server removes its layer from every delivery's key and returns the rest with the ciphertext; the reader's browser removes the link-secret layer and decrypts. Files are fetched piece by piece inside a session that lasts 5 minutes without a request.
-
-**What it protects against, and what it does not.** The table of the previous section applies with "reader" in place of "recipient": a copy of the database, the server key, or the link alone do not read a delivery; the reading address's mailbox together with the link does, and so could the running server or the mail provider at the moment the link is emailed. A person who has only the link can send but cannot read anything back, their own delivery included. The server learns sizes, times, the sender's IP address and how often the tunnel was read. Members see those counters and never the content: it is read only through the code.
-
-**Limits.** 10 files of up to 10 MB and 20,000 characters per delivery, 25 MB per delivery, 20 deliveries and 50 MB per tunnel, 100 open tunnels per workspace. A delivery whose upload was not finished is not shown and is removed within an hour.
-
-**Ending.** When the time is up (checked on every request and swept hourly) or when the member who opened it, or an admin, closes it, the deliveries, file pieces, codes, sessions and the sealed link are deleted. The row with its counters stays until dismissed.
 
 ## Revocation
 
@@ -119,7 +77,7 @@ Picking another workspace in the switcher is itself the user action browsers req
 Workers rate-limit bindings in `wrangler.jsonc`, keyed by client IP and counted per Cloudflare location:
 
 - `RL_GENERAL` — 150 requests per 10 seconds per IP, static files and API together.
-- `RL_SENSITIVE` — 10 requests per minute per IP and path on `/api/workspaces`, `/api/invite/check`, `/api/invite/redeem` and the unauthenticated `/api/share/info`, `/api/share/code`, `/api/share/verify`, `/api/tunnel/info`, `/api/tunnel/code`, `/api/tunnel/verify`, `/api/tunnel/drop`.
+- `RL_SENSITIVE` — 10 requests per minute per IP and path on `/api/workspaces`, `/api/invite/check`, `/api/invite/redeem`.
 
 Tokens are 256-bit, so the limits are there to save D1 reads and CPU under a flood, not to stop guessing. The counters are eventually consistent: measured on production, a 54 req/s flood from one IP had 40% of its requests refused, and a short burst can pass before the counters catch up. A limited request still counts as a Worker invocation, so protecting the account's request quota needs a rate limiting rule on the zone (WAF), which runs before the Worker. A limited API call gets a signed `429` with `Retry-After` (10 or 60 seconds); an unsigned one would trip the MITM warning. The client waits out and retries the short general limit, so a burst such as re-keying many folders completes. Request bodies are read with an 8 MB cap and dropped as soon as they exceed it. A member can hold at most 50 open access requests.
 

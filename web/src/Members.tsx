@@ -3,7 +3,6 @@ import { Icon, Menu, Modal, toast, initials, ago, left, errMsg } from './ui';
 import { downloadKeyFile, PASSPHRASE_UI, fingerprint } from './crypto';
 import type { Vault, DirUser, DirKey } from './vault';
 import { go } from './VaultView';
-import { ShareOverview } from './EmailShare';
 
 export function Members({ v, refresh }: { v: Vault; refresh: () => Promise<void> }) {
   const [tab, setTab] = useState<'keys' | 'audit'>('keys');
@@ -91,7 +90,6 @@ export function Members({ v, refresh }: { v: Vault; refresh: () => Promise<void>
             {invites.map((i) => <div key={i.email} class="list-row"><span class="avatar">{initials(i.email)}</span><span class="grow">{i.email} <span class="small muted">· {i.role}</span></span><span class="small muted">expires in {left(i.expires_at - Date.now())}</span></div>)}
           </div>
         )}
-        <ShareOverview v={v} refresh={refresh} />
       </>}
 
       {tab === 'audit' && (

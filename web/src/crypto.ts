@@ -100,19 +100,6 @@ export async function open<T = any>(sk: ScopeKey, aad: string, data: string): Pr
   return JSON.parse(dec.decode(pt));
 }
 
-/** The same sealing for raw bytes (pieces of a file): nothing is turned into JSON on the way. */
-export async function sealBytes(sk: ScopeKey, aad: string, data: Uint8Array<ArrayBuffer>): Promise<string> {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(`${sk.id}|${aad}`) }, sk.key, data));
-  const out = new Uint8Array(12 + ct.length);
-  out.set(iv); out.set(ct, 12);
-  return b64(out);
-}
-export async function openBytes(sk: ScopeKey, aad: string, data: string): Promise<Uint8Array<ArrayBuffer>> {
-  const u = unb64(data);
-  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.subarray(0, 12), additionalData: enc.encode(`${sk.id}|${aad}`) }, sk.key, u.subarray(12)));
-}
-
 // ---------- key wrapping: ECDH-ES (P-256) + HKDF-SHA256 + AES-256-GCM ----------
 async function wrapKey(shared: ArrayBuffer, info: string) {
   const base = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);

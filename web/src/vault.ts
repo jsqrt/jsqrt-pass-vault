@@ -1,9 +1,9 @@
 import { call, ApiError } from './api';
 import {
   type Identity, type ScopeKey, type Role, type KeyFile, seal, open, unwrap, wrapFor, newScopeKey, randomId,
-  generateKeyPair, issueCert, buildKeyFile, certString, verify, importVerifyKey, keyIdOf, importScopeKey,
+  generateKeyPair, issueCert, buildKeyFile, certString, verify, importVerifyKey, keyIdOf,
 } from './crypto';
-import { b64, unb64, b64url, isSecretType, sealWithSecret, sealToServer, type PubJwk } from '../../shared/proto';
+import type { PubJwk } from '../../shared/proto';
 
 export const MERGE_WINDOW_MS = 30 * 60 * 1000;
 export const REVIEW_AFTER_MS = 90 * 24 * 3600 * 1000;
@@ -29,27 +29,6 @@ export interface DirKey {
   id: string; user_id: string; public_jwk: string; cert: string; issuer_key_id: string; label?: string; is_recovery: number;
   status: string; first_ip?: string; last_ip?: string; created_at?: number; last_seen?: number; blocked_at?: number; verified?: boolean;
 }
-
-/** Access by email for someone outside the workspace: a copy of chosen entries under the share's own key. */
-export interface Share {
-  id: string; email: string; kind: 'entry' | 'folder'; targetId: string; scopeId: string; createdBy: string;
-  createdAt: number; expiresAt: number; endedAt: number | null; endReason: string | null;
-  /** Folder keys the share key is sealed with; the key itself is there for whoever holds one of them. */
-  scopes: string[]; key?: ScopeKey;
-  views: { nodeId: string; fieldId: string; views: number; lastView: number }[];
-}
-/** What a guest is shown for one entry. Secret values are not here: each is fetched on its own, and counted. */
-export interface SharedHead { title: string; type: string; folder: string; updatedAt: number; fields: { id: string; label: string; type: FieldType; value?: string }[] }
-export type ShareTtl = '1h' | '1d' | '7d' | '30d';
-/** A way in for someone outside: what they send through the link is read only by `email`, after a code. */
-export interface Tunnel {
-  id: string; email: string; label: string; createdBy: string; createdAt: number; expiresAt: number; endedAt: number | null; endReason: string | null;
-  /** Deliveries waiting to be read, their size, and when the last one came; `dropsTotal` also counts deleted ones. */
-  drops: number; bytes: number; lastDrop: number | null; dropsTotal: number; opens: number; lastOpen: number | null;
-  /** The link to hand to the sender, when this device can still open it. */
-  link?: string;
-}
-export const SHARE_MAX_ENTRIES = 500;
 
 const uid = () => randomId(16);
 
@@ -77,9 +56,6 @@ export class Vault {
   users = new Map<string, DirUser>();
   directory: { users: DirUser[]; keys: DirKey[] } = { users: [], keys: [] };
   untrustedKeys: string[] = [];
-  shares: Share[] = [];
-  /** False when the server has no way to send email: sharing by email is then not offered. */
-  sharing = false;
   allScopes = new Map<string, { kind: string }>();
   /** Every folder's real place in the tree, including folders this device cannot open (their names stay unknown). */
   private tree = new Map<string, { parentId: string | null; scopeId: string }>();
@@ -127,29 +103,6 @@ export class Vault {
       f.parentId = p && this.folders.has(p) ? p : null;
     }
     await this.loadDirectory();
-    await this.loadShares(sync.shares);
-  }
-
-  async loadShares(r?: any) {
-    r ??= await call('GET', '/api/shares');
-    this.sharing = !!r.enabled;
-    const out: Share[] = [];
-    for (const x of r.shares) {
-      const sh: Share = {
-        id: x.id, email: x.email, kind: x.kind, targetId: x.target_id, scopeId: x.scope_id, createdBy: x.created_by, createdAt: x.created_at,
-        expiresAt: x.expires_at, endedAt: x.ended_at ?? null, endReason: x.end_reason ?? null, scopes: [],
-        views: r.views.filter((w: any) => w.share_id === x.id).map((w: any) => ({ nodeId: w.node_id, fieldId: w.field_id, views: w.views, lastView: w.last_view })),
-      };
-      for (const w of r.wraps) {
-        if (w.share_id !== x.id) continue;
-        sh.scopes.push(w.scope_id);
-        const fk = this.keys.get(w.scope_id);
-        if (sh.key || !fk) continue;
-        try { sh.key = await importScopeKey(x.id, 1, unb64((await open(fk, `share:${x.id}`, w.wrapped)).k)); } catch { console.warn('cannot open share key', x.id); }
-      }
-      out.push(sh);
-    }
-    this.shares = out;
   }
 
   /** Verify every device key's certificate back to the trust root pinned in the key file. */
@@ -214,108 +167,6 @@ export class Vault {
     const tv = v ? t.versions.find((x) => x.v === v) : t.versions[t.versions.length - 1];
     return { t, tv: tv ?? t.versions[t.versions.length - 1] };
   }
-  entryFields(e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>): Field[] {
-    const tpl = this.template(e.templateId, e.templateVersion);
-    return tpl ? tpl.tv.fields : Object.keys(e.values).map((id) => ({ id, label: id, type: 'text', required: false } as Field));
-  }
-
-  // ---------- sharing by email ----------
-  private live(s: Share) { return !s.endedAt && s.expiresAt > Date.now(); }
-  /** Live shares an entry in that folder key belongs to: its folder's (or an ancestor's) share, or its own. */
-  sharesOfEntry(e: { id: string; scopeId: string }) {
-    return this.shares.filter((s) => this.live(s) && (s.kind === 'folder' ? s.scopes.includes(e.scopeId) : s.targetId === e.id));
-  }
-  sharesOfFolder(f: Folder) { return this.shares.filter((s) => this.live(s) && s.kind === 'folder' && s.scopes.includes(f.scopeId)); }
-  /** Ended shares through which somebody outside saw this entry's secrets: a reason to change them at the source. */
-  seenThroughEnded(entryId: string) {
-    return this.shares.filter((s) => !this.live(s) && s.views.some((w) => w.nodeId === entryId));
-  }
-  viewsOf(s: Share, entryId?: string) { return s.views.filter((w) => !entryId || w.nodeId === entryId).reduce((n, w) => n + w.views, 0); }
-
-  private sealShareKey(sh: { id: string; key?: ScopeKey }, folderKey: ScopeKey) { return seal(folderKey, `share:${sh.id}`, { k: b64(sh.key!.raw) }); }
-
-  private async copyFor(sh: Share, id: string, e: Pick<Entry, 'title' | 'templateId' | 'templateVersion' | 'values' | 'folderId' | 'updatedAt'>) {
-    const names = this.path(e.folderId).map((f) => f.name);
-    const from = sh.kind === 'folder' ? this.path(e.folderId).findIndex((f) => f.id === sh.targetId) : -1;
-    const head: SharedHead = {
-      title: e.title, type: this.templates.get(e.templateId)?.name ?? '', folder: (from >= 0 ? names.slice(from) : names.slice(-1)).join(' / '), updatedAt: e.updatedAt,
-      fields: this.entryFields(e).filter((f) => e.values[f.id]).map((f) => ({ id: f.id, label: f.label, type: f.type, ...(isSecretType(f.type) ? {} : { value: e.values[f.id] }) })),
-    };
-    const secrets: Record<string, string> = {};
-    for (const f of head.fields) if (isSecretType(f.type)) secrets[f.id] = await seal(sh.key!, `secret:${id}:${f.id}`, { value: e.values[f.id] });
-    return { head: await seal(sh.key!, `item:${id}`, head), secrets };
-  }
-  /** Every write of a shared entry carries its fresh copy for each share; the server refuses the write without it. */
-  private async shareCopies(id: string, scopeId: string, e: Parameters<Vault['copyFor']>[2]) {
-    const out = [];
-    for (const sh of this.sharesOfEntry({ id, scopeId })) {
-      if (!sh.key) throw new Error('This entry is shared by email — reload and try again.');
-      out.push({
-        id: sh.id, ...(await this.copyFor(sh, id, e)),
-        ...(sh.kind === 'entry' && !sh.scopes.includes(scopeId) ? { wrapped: await this.sealShareKey(sh, this.keys.get(scopeId)!) } : {}),
-      });
-    }
-    return out;
-  }
-
-  /** Shares one entry, or a folder with the subfolders this device can open, with an address outside the workspace. */
-  async createShare(kind: 'entry' | 'folder', targetId: string, email: string, ttl: ShareTtl) {
-    const id = uid(), key = await newScopeKey(id);
-    let scopeId: string, scopeIds: string[], list: Entry[];
-    if (kind === 'entry') {
-      const e = this.entries.get(targetId)!;
-      scopeId = e.scopeId; scopeIds = [scopeId]; list = [e];
-    } else {
-      scopeId = this.folders.get(targetId)!.scopeId;
-      scopeIds = [...new Set(this.folderScopesWithChildren(targetId))];
-      list = [...this.entries.values()].filter((e) => scopeIds.includes(e.scopeId));
-    }
-    if (list.length > SHARE_MAX_ENTRIES) throw new Error(`One share holds at most ${SHARE_MAX_ENTRIES} entries.`);
-    const sh: Share = { id, email, kind, targetId, scopeId, createdBy: this.me.userId, createdAt: Date.now(), expiresAt: 0, endedAt: null, endReason: null, scopes: scopeIds, key, views: [] };
-    const scopes = [], items = [];
-    for (const s of scopeIds) { const fk = this.keys.get(s)!; scopes.push({ scope_id: s, key_version: fk.version, wrapped: await this.sealShareKey(sh, fk) }); }
-    for (const e of list) items.push({ node_id: e.id, scope_id: e.scopeId, ...(await this.copyFor(sh, e.id, e)) });
-    // The secret goes to the server once, to be put into the email, and is not stored there; the escrow needs both
-    // that secret and the server's own key.
-    const secret = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    const escrow = await sealToServer(this.id.file.serverKey, id, await sealWithSecret(secret, id, key.raw));
-    return call<{ sent: boolean; link: string | null; mailError: string | null; expiresAt: number }>('POST', '/api/shares',
-      { id, email, kind, targetId, scopeId, ttl, secret, escrow, scopes, items });
-  }
-  revokeShare(id: string) { return call('POST', `/api/shares/${id}/revoke`, {}); }
-  forgetShare(id: string) { return call('POST', `/api/shares/${id}/forget`, {}); }
-
-  // ---------- secure tunnels ----------
-  /** The tunnels this member opened (an admin gets the workspace's). Read on the tunnels page, not with every sync. */
-  async loadTunnels() {
-    const r = await call('GET', '/api/tunnels');
-    this.sharing = !!r.enabled;
-    const out: Tunnel[] = [];
-    for (const x of r.tunnels) {
-      const t: Tunnel = {
-        id: x.id, email: x.email, label: x.label, createdBy: x.created_by, createdAt: x.created_at, expiresAt: x.expires_at, endedAt: x.ended_at ?? null,
-        endReason: x.end_reason ?? null, drops: x.drops, bytes: x.bytes, lastDrop: x.last_drop ?? null, dropsTotal: x.drops_total, opens: x.opens, lastOpen: x.last_open ?? null,
-      };
-      // Sealed with the directory key of the day; after that key is rotated the link has to come from the email.
-      if (x.link_sealed) try { t.link = this.tunnelUrl(x.id, (await open(this.dirKey(), `tunnel:${x.id}`, x.link_sealed)).secret); } catch { /* no link on this device */ }
-      out.push(t);
-    }
-    return out;
-  }
-  tunnelUrl(id: string, secret: string) { return `${location.origin}/#/t/${id}.${secret}`; }
-  /**
-   * Opens a tunnel to `email`. The link secret is made here; the server sees it once, to put it into the emails,
-   * and keeps only a copy sealed with the directory key so the link can be copied again from this page.
-   */
-  async createTunnel(email: string, label: string, ttl: ShareTtl, clientEmail = '') {
-    const id = uid(), secret = b64url(crypto.getRandomValues(new Uint8Array(32)));
-    const r = await call<{ expiresAt: number; mailError: string | null; clientMailError: string | null }>('POST', '/api/tunnels',
-      { id, email, label, ttl, secret, clientEmail, linkSealed: await seal(this.dirKey(), `tunnel:${id}`, { secret }) });
-    return { ...r, id, link: this.tunnelUrl(id, secret) };
-  }
-  revokeTunnel(id: string) { return call('POST', `/api/tunnels/${id}/revoke`, {}); }
-  forgetTunnel(id: string) { return call('POST', `/api/tunnels/${id}/forget`, {}); }
-
   effectiveStatus(e: Entry): StatusState {
     if (e.status.state === 'ok' && Date.now() - e.status.at > REVIEW_AFTER_MS) return 'review';
     return e.status.state;
@@ -412,7 +263,7 @@ export class Vault {
       const rid = uid();
       rev = { id: rid, ct: await seal(sk, `rev:${rid}`, { at: now, endAt: now, by: this.me.userId, edits: 1, changed: existing ? changed : ['created'], snapshot }) };
     }
-    const op = { op: 'put', id, scope_id: sk.id, kind: 'entry', ver: existing?.ver ?? 0, kv: sk.version, ct: await seal(sk, `node:${id}`, data), rev, shares: await this.shareCopies(id, sk.id, data) };
+    const op = { op: 'put', id, scope_id: sk.id, kind: 'entry', ver: existing?.ver ?? 0, kv: sk.version, ct: await seal(sk, `node:${id}`, data), rev };
     await call('POST', '/api/nodes/batch', { ops: [op] });
     return id;
   }
@@ -431,8 +282,7 @@ export class Vault {
     const { id, ver, scopeId, ...data } = e;
     const order = this.folderEntries(folderId).length;
     const ct = await seal(sk, `node:${id}`, { ...data, folderId, order });
-    const shares = await this.shareCopies(id, sk.id, { ...data, folderId });
-    await call('POST', '/api/nodes/batch', { ops: [{ op: 'put', id, scope_id: sk.id, kind: 'entry', ver, kv: sk.version, ct, movedRevisions, shares }] });
+    await call('POST', '/api/nodes/batch', { ops: [{ op: 'put', id, scope_id: sk.id, kind: 'entry', ver, kv: sk.version, ct, movedRevisions }] });
   }
 
   async deleteEntry(e: Entry) {
@@ -522,13 +372,7 @@ export class Vault {
     const f = scopeId === this.dirScope ? undefined : this.folderByScope(scopeId);
     let folder;
     if (f) { const { id, ver, ...data } = f; const op = await this.putFolder(id, ver, { ...data, parentId: this.realParent(id) }, sk); folder = { id, ver, kv: op.kv, ct: op.ct }; }
-    const shareWraps: Record<string, string> = {};
-    for (const sh of this.shares) {
-      if (sh.endedAt || !sh.scopes.includes(scopeId)) continue;
-      if (!sh.key) throw new Error('A share by email could not be read — reload and retry.');
-      shareWraps[sh.id] = await this.sealShareKey(sh, sk);
-    }
-    await call('POST', `/api/scopes/${scopeId}/rotate`, { fromVersion: dump.keyVersion, nodes, revisions, grants, folder, shareWraps });
+    await call('POST', `/api/scopes/${scopeId}/rotate`, { fromVersion: dump.keyVersion, nodes, revisions, grants, folder });
   }
 
   /** Folders created before names were sealed per folder: re-seal the ones this admin can open. Returns how many. */

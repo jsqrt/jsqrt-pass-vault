@@ -15,8 +15,6 @@ if (!existsSync('.dev.vars') || !readFileSync('.dev.vars', 'utf8').includes('SER
   const key = spawnSync(process.execPath, ['scripts/gen-server-key.mjs'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync('.dev.vars', `SERVER_SIGNING_JWK=${key}\nAPP_ORIGIN=${BASE}\n`);
 }
-// Sharing by email needs a way to deliver codes; locally they are returned in the response instead of mailed.
-if (!readFileSync('.dev.vars', 'utf8').includes('OTP_ECHO=')) writeFileSync('.dev.vars', readFileSync('.dev.vars', 'utf8').trimEnd() + '\nOTP_ECHO=1\n');
 if (run(['wrangler', 'd1', 'migrations', 'apply', 'jsqrt-pass-vault', '--local']).status !== 0) process.exit(1);
 if (run(['vite', 'build']).status !== 0) process.exit(1); // the server serves ./dist: always test the current source
 

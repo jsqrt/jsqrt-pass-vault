@@ -4,6 +4,3 @@ SERVER_SIGNING_JWK={"kty":"EC","crv":"P-256","x":"…","y":"…","d":"…"}
 APP_ORIGIN=http://localhost:8787
 # Optional: without it invites are shown as a link to send by hand.
 # RESEND_API_KEY=
-# Local only, never on a deployed worker: a share's sign-in code is returned in the response instead of mailed.
-# Sharing by email is offered only when the server can deliver codes (RESEND_API_KEY) or echo them (this).
-# OTP_ECHO=1

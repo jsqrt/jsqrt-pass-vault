@@ -9,7 +9,7 @@ import { DEFAULT_TEMPLATES, templateNode } from './vault';
 import { handleFor, claimHandle, forgetHandle, pickKeyFile, readHandle, canReadSilently, saveKeyFileAs, canSaveAs, HandleError, NeedsClick } from './keystore';
 import { knownKeys, rememberKey, forgetKey, keyTag, lookalike, getPrefs, pendingSwitch, clearSwitch, wasLocked, setNoRegrant, type KnownKey } from './prefs';
 
-export function Logo() {
+function Logo() {
   return <div class="logo"><Icon n="lock" s={22} w={2} c="#fff" /></div>;
 }
 

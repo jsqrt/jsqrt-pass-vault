@@ -28,8 +28,6 @@ const P: Record<string, string> = {
   template: 'M4 4h16v6H4zM4 14h7v6H4zM15 14h5v6h-5z',
   refresh: 'M20 11a8 8 0 0 0-14.7-4.3L3 9M3 3v6h6M4 13a8 8 0 0 0 14.7 4.3L21 15M21 21v-6h-6',
   logout: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
-  clip: 'M21 11.5 12.5 20a5 5 0 0 1-7-7L14 4.5a3.5 3.5 0 0 1 5 5L10.5 18a2 2 0 0 1-3-3L15 7.5',
-  tunnel: 'M3 20v-8a9 9 0 0 1 18 0v8M8 20v-8a4 4 0 0 1 8 0v8M2 20h20',
 };
 
 export function Icon({ n, s = 17, w = 1.8, c = 'currentColor', dots }: { n?: string; s?: number; w?: number; c?: string; dots?: boolean }) {

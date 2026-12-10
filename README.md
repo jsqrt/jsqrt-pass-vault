@@ -11,14 +11,11 @@ Hosted instance: **https://vault.jsqrt.com** — anyone can create a workspace t
 
 - **Workspaces.** Anyone can create a workspace and becomes its owner. People can belong to several workspaces and switch between them; each workspace is isolated from the others.
 - **No master password.** Every device has its own key file (ECDSA/ECDH P-256) per workspace. The owner generates key files for members and hands them over outside the app. Any key can be blocked.
-- **Zero-knowledge server.** Folder names, tree structure, order, timestamps, templates and secrets are encrypted in the browser (AES-256-GCM). D1 stores only ciphertext plus the minimum metadata needed for access control. The one exception is opt-in and marked: entries shared by email (below).
+- **Zero-knowledge server.** Folder names, tree structure, order, timestamps, templates and secrets are encrypted in the browser (AES-256-GCM). D1 stores only ciphertext plus the minimum metadata needed for access control.
 - **MITM warning.** Every API response is signed by the server; the key file pins the server's public key. A mismatch blocks unlocking and shows a red warning with both fingerprints.
 - **Folders and templates.** Nested folders with inherited access, drag & drop, templates for entries (FTP, SSH, database, …) built in a template builder. Templates are versioned.
 - **History.** Full edit history per entry, merged into 30-minute windows per author, rendered with the template version that was in force.
 - **Roles.** Owner · Admin · Editor. Request-access flow for folders you can see but not open.
-- **Sharing by email, for people outside the workspace.** An admin shares one entry or a folder with an email address for 1 hour, 1 day, 7 days or 30 days. The recipient needs no account and no key file: they open the link, enter a 6-digit code sent to that address on every visit, and can only read. Every secret they open is a counted request, shown to the workspace. What is shared this way is marked, because it is **not** zero-knowledge: see [docs/SECURITY.md](docs/SECURITY.md#sharing-by-email).
-- **Secure tunnels, for receiving.** Any member opens a tunnel for an email address and a fixed time, and sends its link to a client. The client needs no account: they see who will read, type passwords or attach files, and everything is encrypted in their browser. Only that address reads it, with a 6-digit code on every visit; when the time is up it is deleted. See [docs/SECURITY.md](docs/SECURITY.md#secure-tunnels).
-- **Password generator.** Length, character kinds, look-alike characters left out by default; made in the browser from the system's random source.
 - **Revocation.** Blocking a key queues its folders for re-keying, which runs automatically the next time an admin unlocks.
 - **No server cache, no cookies, no third-party requests.**
 
@@ -50,7 +47,7 @@ web/        Preact SPA (Vite) — all crypto happens here
 worker/     Cloudflare Worker — API + static assets + security headers + rate limits
 shared/     protocol helpers used by both sides
 migrations/ D1 schema
-test/       end-to-end protocol test (139 checks) and browser test of the interface (88 checks), against `wrangler dev`
+test/       end-to-end protocol test (62 checks) and browser test of the interface (63 checks), against `wrangler dev`
 scripts/    server key generation, local test runner, live-site verification
 docs/       SECURITY.md (crypto & threat model) · DEPLOY.md (self-hosting) · VERIFY.md
 ```
@@ -59,7 +56,7 @@ docs/       SECURITY.md (crypto & threat model) · DEPLOY.md (self-hosting) · V
 
 ```bash
 npm install
-npm test          # fresh local D1 + wrangler dev + 139 protocol checks
+npm test          # fresh local D1 + wrangler dev + 62 protocol checks
 npm run test:ui   # the whole interface in a browser (Playwright, uses installed Edge or Chrome)
 npm run dev       # http://localhost:8787
 ```

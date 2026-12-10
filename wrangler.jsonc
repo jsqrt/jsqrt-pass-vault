@@ -35,7 +35,5 @@
     "OLD_HOSTS": "pass.jsqrt.com",
     "MAIL_FROM": "Vault <vault@jsqrt.com>"
   },
-  // Ends shares by email that are past their time (worker/index.ts, scheduled).
-  "triggers": { "crons": ["17 * * * *"] },
   "observability": { "enabled": true, "head_sampling_rate": 1 }
 }
