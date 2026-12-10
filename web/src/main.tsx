@@ -10,6 +10,9 @@ import { Unlock, Invite, CreateWorkspace, Disclaimer, MitmAlert, unlockKeyFile }
 import { Sidebar, VaultMain, type Route, go } from './VaultView';
 import { Members } from './Members';
 import { Templates } from './Templates';
+import { Guest } from './Guest';
+import { TunnelPage, HowItWorks } from './TunnelPage';
+import { Tunnels } from './Tunnels';
 import { Icon, ToastHost, toast, errMsg } from './ui';
 import { getPrefs, setSide as saveSide, wsPrefs, setWsPrefs, requestSwitch, markLocked, rememberKey, setNoRegrant } from './prefs';
 import { cachedHandle, handleFor, readHandle, pickKeyFile, claimHandle, forgetHandle, NeedsClick, HandleError } from './keystore';
@@ -17,11 +20,18 @@ import { cachedHandle, handleFor, readHandle, pickKeyFile, claimHandle, forgetHa
 const IDLE_MS = 5 * 60 * 1000;
 let leaving = false; // set just before the reload that locks the tab, so nothing is saved on the way out
 
-type Page = Route | { page: 'invite'; token: string } | { page: 'new' } | { page: 'disclaimer' };
+type Page = Route | { page: 'invite'; token: string } | { page: 'share'; id: string; secret: string }
+  | { page: 'tunnel'; id: string; secret: string; read: boolean } | { page: 'how' } | { page: 'new' } | { page: 'disclaimer' };
 
 function parse(hash: string): Page {
   const p = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (p[0] === 'invite' && p[1]) return { page: 'invite', token: p[1] };
+  // A share by email: #/s/<id>.<secret>. The secret stays in the fragment, which browsers never send to a server.
+  if (p[0] === 's' && p[1]?.includes('.')) return { page: 'share', id: p[1].slice(0, p[1].indexOf('.')), secret: p[1].slice(p[1].indexOf('.') + 1) };
+  // A secure tunnel: #/t/<id>.<secret> to send into it, …/open to read (with a code sent to the tunnel's address).
+  if (p[0] === 't' && p[1]?.includes('.')) return { page: 'tunnel', id: p[1].slice(0, p[1].indexOf('.')), secret: p[1].slice(p[1].indexOf('.') + 1), read: p[2] === 'open' };
+  if (p[0] === 'how') return { page: 'how' };
+  if (p[0] === 'tunnels') return { page: 'tunnels' };
   if (p[0] === 'new') return { page: 'new' };
   if (p[0] === 'disclaimer') return { page: 'disclaimer' };
   if (p[0] === 'members') return { page: 'members' };
@@ -50,7 +60,7 @@ function App() {
 
   // Remember where the user was in this workspace, so unlocking after the idle lock returns there.
   useEffect(() => {
-    if (!leaving && vault && (route.page === 'vault' || route.page === 'members' || route.page === 'templates')) setWsPrefs(vault.workspace.id, { last: location.hash });
+    if (!leaving && vault && (route.page === 'vault' || route.page === 'members' || route.page === 'templates' || route.page === 'tunnels')) setWsPrefs(vault.workspace.id, { last: location.hash });
   }, [vault, route]);
 
   // The reload is what drops every decrypted value; nothing is re-rendered in the page that is going away.
@@ -149,13 +159,16 @@ function App() {
 
   if (route.page === 'disclaimer') return <Disclaimer />;
   if (route.page === 'invite') return <><Invite token={route.token} /><ToastHost /></>;
+  if (route.page === 'share') return <><Guest id={route.id} secret={route.secret} /><ToastHost /></>;
+  if (route.page === 'tunnel') return <><TunnelPage id={route.id} secret={route.secret} read={route.read} /><ToastHost /></>;
+  if (route.page === 'how') return <HowItWorks />;
   if (boot === 'loading') return <div class="center-screen"><span class="spinner" /></div>;
   if (boot === 'error') return <div class="center-screen"><div class="center-box"><b>Vault is unreachable</b><span class="muted">Check your connection and reload.</span></div></div>;
   if (!vault && route.page === 'new') return <><CreateWorkspace onDone={opened} /><ToastHost /></>;
   if (!vault) return <><Unlock onUnlocked={opened} mitm={mitm} /><ToastHost /></>;
 
   const mm = Math.floor(Math.max(idleLeft, 0) / 60000), ss = Math.floor((Math.max(idleLeft, 0) % 60000) / 1000);
-  const inner: Route = route.page === 'vault' || route.page === 'members' || route.page === 'templates' ? route : { page: 'vault' };
+  const inner: Route = route.page === 'vault' || route.page === 'members' || route.page === 'templates' || route.page === 'tunnels' ? route : { page: 'vault' };
   return (
     <div class={`shell${side ? ' with-side' : ''}`}>
       {side && <Sidebar v={vault} route={inner} refresh={refresh} onHide={() => setSide(false)} onLock={lock} onSwitch={switchTo} onOpenFile={() => openKeyFile().catch((e) => toast(errMsg(e), true))} />}
@@ -168,6 +181,7 @@ function App() {
       {mitm && <div class="main"><MitmAlert e={mitm} /></div>}
       {inner.page === 'members' && vault.isAdmin ? <Members v={vault} refresh={refresh} />
         : inner.page === 'templates' && vault.isAdmin ? <Templates v={vault} refresh={refresh} />
+        : inner.page === 'tunnels' ? <Tunnels v={vault} />
         : <VaultMain v={vault} route={inner.page === 'vault' ? inner : { page: 'vault' }} refresh={refresh} />}
       <ToastHost />
     </div>
