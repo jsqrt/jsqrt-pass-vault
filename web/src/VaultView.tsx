@@ -5,8 +5,10 @@ import { totp } from './crypto';
 import type { Vault, Entry, Folder, Field, Revision, StatusState, DirUser } from './vault';
 import { knownKeys, wsPrefs, setWsPrefs, keyTag, lookalike } from './prefs';
 import { preloadHandles } from './keystore';
+import { Generator } from './Generator';
+import { EmailShareModal, type ShareTarget } from './EmailShare';
 
-export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'new' | 'edit' } | { page: 'members' } | { page: 'templates' };
+export type Route = { page: 'vault'; folder?: string; entry?: string; mode?: 'new' | 'edit' } | { page: 'members' } | { page: 'templates' } | { page: 'tunnels' };
 export const go = (hash: string) => { location.hash = hash; };
 const STATUS: Record<StatusState, string> = { ok: 'Up to date', review: 'Needs review', broken: 'Not working' };
 
@@ -53,6 +55,7 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFil
   const [q, setQ] = useState('');
   const [drop, setDrop] = useState<string | null>(null);
   const [newFolder, setNewFolder] = useState(false);
+  const [gen, setGen] = useState(false);
   const cur = route.page === 'vault' ? route.folder : undefined;
   const curEntry = route.page === 'vault' ? route.entry : undefined;
   // Keep the path to the current folder expanded, so the selected entry is visible in the tree.
@@ -136,7 +139,9 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFil
       <div class="side-foot">
         {v.isAdmin && <a class="navlink" href="#/templates"><Icon n="template" s={15} />Templates</a>}
         {v.isAdmin && <a class="navlink" href="#/members"><Icon n="users" s={15} />Members &amp; keys</a>}
+        <a class="navlink" href="#/tunnels"><Icon n="tunnel" s={15} />Secure tunnels</a>
         <button class="navlink" onClick={onLock}><Icon n="lock" s={15} />Lock now</button>
+        <button class="navlink" onClick={() => setGen(true)}><Icon n="key" s={15} />Password generator</button>
         <a class="navlink" href="#/disclaimer"><Icon n="shield" s={15} />Disclaimer</a>
         <div class="row gap12" style={{ padding: '8px 10px 2px' }}>
           <span class="avatar dark">{initials(v.me.name)}</span>
@@ -144,6 +149,7 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFil
             <span class="muted">{v.me.role[0].toUpperCase() + v.me.role.slice(1)} · key {v.me.keyId.slice(0, 4)}·{v.me.keyId.slice(4, 8)}</span></span>
         </div>
       </div>
+      {gen && <Generator onClose={() => setGen(false)} />}
       {newFolder && <NameModal title={cur && v.canOpen(cur) ? `New folder in “${v.folders.get(cur)!.name}”` : 'New folder'} onClose={() => setNewFolder(false)}
         extra={cur && v.canOpen(cur) ? 'Everyone with access to the parent folder will be able to open it.' : 'Only owners can open it until you share it.'}
         onSave={async (name) => { const id = await v.createFolder(name, cur && v.canOpen(cur) ? cur : null); await refresh(); if (cur) setOpen({ ...open, [cur]: true }); go(`#/f/${id}`); }} />}
@@ -168,6 +174,7 @@ export function NameModal({ title, initial = '', onSave, onClose, extra, cta = '
 export function VaultMain({ v, route, refresh }: { v: Vault; route: Extract<Route, { page: 'vault' }>; refresh: () => Promise<void> }) {
   const [history, setHistory] = useState(false);
   const [share, setShare] = useState(false);
+  const [mail, setMail] = useState<ShareTarget | null>(null);
   const folder = route.folder ? v.folders.get(route.folder) : undefined;
   const entry = route.entry ? v.entries.get(route.entry) : undefined;
   useEffect(() => { setHistory(false); }, [route.entry]);
@@ -179,12 +186,13 @@ export function VaultMain({ v, route, refresh }: { v: Vault; route: Extract<Rout
     <>
       <main class="main" key={`${folder.id}:${entry?.id ?? ''}`}>
         <Crumbs v={v} folder={folder} />
-        {entry ? <EntryView v={v} e={entry} refresh={refresh} onHistory={() => setHistory(!history)} onShare={() => setShare(true)} />
-          : <FolderHeader v={v} f={folder} refresh={refresh} onShare={() => setShare(true)} />}
+        {entry ? <EntryView v={v} e={entry} refresh={refresh} onHistory={() => setHistory(!history)} onShare={() => setShare(true)} onMail={setMail} />
+          : <FolderHeader v={v} f={folder} refresh={refresh} onShare={() => setShare(true)} onMail={setMail} />}
         <FolderList v={v} f={folder} current={entry?.id} refresh={refresh} />
       </main>
       {history && entry && <HistoryDrawer v={v} e={entry} onClose={() => setHistory(false)} />}
       {share && <ShareModal v={v} f={folder} onClose={() => setShare(false)} refresh={refresh} />}
+      {mail && <EmailShareModal v={v} target={mail} onClose={() => setMail(null)} refresh={refresh} />}
     </>
   );
 }
@@ -208,18 +216,21 @@ function Crumbs({ v, folder }: { v: Vault; folder: Folder }) {
   return <nav class="crumbs" aria-label="Breadcrumb">{p.map((f, i) => <span key={f.id} class="row" style={{ gap: '4px' }}>{i > 0 && <span aria-hidden="true">/</span>}<button onClick={() => go(`#/f/${f.id}`)}>{f.name}</button></span>)}</nav>;
 }
 
-function FolderHeader({ v, f, refresh, onShare }: { v: Vault; f: Folder; refresh: () => Promise<void>; onShare: () => void }) {
+function FolderHeader({ v, f, refresh, onShare, onMail }: { v: Vault; f: Folder; refresh: () => Promise<void>; onShare: () => void; onMail: (t: ShareTarget) => void }) {
   const [rename, setRename] = useState(false);
   const [sub, setSub] = useState(false);
+  const mailed = v.sharesOfFolder(f);
   return (
     <div class="row wrap gap12">
       <h1 class="title">{f.name}</h1>
+      {mailed.length > 0 && <button class="chip review" title="People outside the workspace can read this folder after a code sent to their email" onClick={() => onMail({ kind: 'folder', id: f.id })}><Icon n="warn" s={12} w={2} />Shared by email</button>}
       <div class="row" style={{ gap: '2px' }}>
         <button class="ib" aria-label="New entry" title="New entry" onClick={() => go(`#/f/${f.id}/new`)}><Icon n="plus" s={18} /></button>
         {v.isAdmin && <button class="ib" aria-label="Share folder" title="Share" onClick={onShare}><Icon n="share" /></button>}
         {v.isAdmin && <Menu items={[
           { label: 'New subfolder', onClick: () => setSub(true) },
           { label: 'Rename', onClick: () => setRename(true) },
+          ...(v.sharing ? [{ label: 'Share by email…', onClick: () => onMail({ kind: 'folder' as const, id: f.id }) }] : []),
           null,
           { label: 'Delete folder', bad: true, onClick: async () => { if (!confirm(`Delete “${f.name}”? It must be empty.`)) return; try { await v.deleteFolder(f); await refresh(); go(f.parentId ? `#/f/${f.parentId}` : '#/'); } catch (e) { toast(errMsg(e), true); } } },
         ]} />}
@@ -267,12 +278,9 @@ function FolderList({ v, f, current, refresh }: { v: Vault; f: Folder; current?:
 }
 
 // ---------------------------------------------------------------- entry view
-function fieldsFor(v: Vault, e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>) {
-  const tpl = v.template(e.templateId, e.templateVersion);
-  return tpl ? tpl.tv.fields : Object.keys(e.values).map((id) => ({ id, label: id, type: 'text', required: false } as Field));
-}
+const fieldsFor = (v: Vault, e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>) => v.entryFields(e);
 
-function Totp({ seed }: { seed: string }) {
+export function Totp({ seed }: { seed: string }) {
   const [code, setCode] = useState('······');
   const [left, setLeft] = useState(30);
   useEffect(() => {
@@ -282,7 +290,8 @@ function Totp({ seed }: { seed: string }) {
   return <span>{code.slice(0, 3)} {code.slice(3)} <span class="muted small">· {left}s</span></span>;
 }
 
-function EntryView({ v, e, refresh, onHistory, onShare }: { v: Vault; e: Entry; refresh: () => Promise<void>; onHistory: () => void; onShare: () => void }) {
+function EntryView({ v, e, refresh, onHistory, onShare, onMail }: { v: Vault; e: Entry; refresh: () => Promise<void>; onHistory: () => void; onShare: () => void; onMail: (t: ShareTarget) => void }) {
+  const mailed = v.sharesOfEntry(e), seen = v.seenThroughEnded(e.id);
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
   const fields = fieldsFor(v, e);
   const st = v.effectiveStatus(e);
@@ -313,6 +322,7 @@ function EntryView({ v, e, refresh, onHistory, onShare }: { v: Vault; e: Entry; 
           <Menu items={[
             { label: 'Mark as up to date', onClick: () => setStatus('ok') },
             { label: 'Report as not working', onClick: () => setStatus('broken') },
+            ...(v.isAdmin && v.sharing ? [{ label: 'Share by email…', onClick: () => onMail({ kind: 'entry' as const, id: e.id }) }] : []),
             null,
             { label: 'Delete entry', bad: true, onClick: async () => { if (!confirm(`Delete “${e.title}”?`)) return; try { await v.deleteEntry(e); await refresh(); go(`#/f/${e.folderId}`); } catch (err) { toast(errMsg(err), true); } } },
           ]} />
@@ -320,9 +330,16 @@ function EntryView({ v, e, refresh, onHistory, onShare }: { v: Vault; e: Entry; 
       </div>
       <div class="row wrap small muted" style={{ gap: '8px' }}>
         <span class={`chip ${st}`}><span class={`dot ${st}`} style={{ width: '6px', height: '6px' }} />{STATUS[st]}</span>
+        {mailed.length > 0 && <button class="chip review" title="People outside the workspace can read this entry after a code sent to their email" onClick={() => onMail({ kind: 'entry', id: e.id })}><Icon n="warn" s={12} w={2} />Shared by email</button>}
         <span>{tname}</span><span aria-hidden="true">·</span><span>{statusNote}</span>
         {outdated && <><span aria-hidden="true">·</span><button class="small" style={{ textDecoration: 'underline', color: 'var(--ink2)' }} onClick={() => go(`#/f/${e.folderId}/e/${e.id}/edit`)}>Template updated to v{latest!.tv.v} — review fields</button></>}
       </div>
+      {seen.map((s) => (
+        <div key={s.id} class="banner warn">
+          <span class="grow">{s.email} opened {v.viewsOf(s, e.id) === 1 ? 'a secret' : `secrets ${v.viewsOf(s, e.id)} times`} here through a share by email that ended {when(s.endedAt ?? s.expiresAt)}. Change them at the source.</span>
+          {v.isAdmin && <button class="btn sm ghost" onClick={async () => { try { await v.forgetShare(s.id); await refresh(); } catch (err) { toast(errMsg(err), true); } }}>Done, dismiss</button>}
+        </div>
+      ))}
       <div class="card" style={{ marginTop: '12px' }}>
         {fields.map((f) => {
           const val = e.values[f.id] ?? '';
@@ -334,9 +351,10 @@ function EntryView({ v, e, refresh, onHistory, onShare }: { v: Vault; e: Entry; 
               {!val ? <span class="val empty">—</span>
                 : f.type === 'totp' ? <span class="val"><Totp seed={val} /></span>
                 : f.type === 'url' && /^https?:\/\//i.test(val) ? <a class="val" href={val} target="_blank" rel="noopener noreferrer">{val}</a>
-                : <span class={`val${f.type === 'multiline' ? ' plain' : ''}${shown ? '' : ' blur'}`}>{shown ? val : '•'.repeat(Math.min(Math.max(val.length, 8), 24))}</span>}
+                : !shown ? <button class="val blur" aria-label={`Reveal ${f.label}`} title="Click to reveal" onClick={() => setReveal({ ...reveal, [f.id]: true })}>{'•'.repeat(Math.min(Math.max(val.length, 8), 24))}</button>
+                : <span class={`val${f.type === 'multiline' ? ' plain' : ''}`}>{val}</span>}
               <span class="act">
-                {secret && val && <button class="ib sm" aria-label={reveal[f.id] ? 'Hide' : 'Reveal'} onClick={() => setReveal({ ...reveal, [f.id]: !reveal[f.id] })}><Icon n={reveal[f.id] ? 'eyeoff' : 'eye'} s={16} /></button>}
+                {secret && val && reveal[f.id] && <button class="ib sm" aria-label={`Hide ${f.label}`} onClick={() => setReveal({ ...reveal, [f.id]: false })}><Icon n="eyeoff" s={16} /></button>}
                 {val && <button class="ib sm" aria-label={`Copy ${f.label}`} onClick={async () => copyText(f.type === 'totp' ? await totp(val) : val, f.label)}><Icon n="copy" s={15} /></button>}
               </span>
             </div>
@@ -348,12 +366,6 @@ function EntryView({ v, e, refresh, onHistory, onShare }: { v: Vault; e: Entry; 
 }
 
 // ---------------------------------------------------------------- editor
-function genPassword(n = 20) {
-  const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!#$%&*+-=?@^_';
-  const r = crypto.getRandomValues(new Uint32Array(n));
-  return Array.from(r, (x) => a[x % a.length]).join('');
-}
-
 function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; entry?: Entry; refresh: () => Promise<void> }) {
   const templates = [...v.templates.values()].sort((a, b) => a.name.localeCompare(b.name));
   // A new entry starts as a web login, the most common kind; if that template was renamed or removed, the first one.
@@ -363,6 +375,7 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
   const [values, setValues] = useState<Record<string, string>>(entry?.values ?? {});
   const [show, setShow] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  const [genFor, setGenFor] = useState<string | null>(null);
   if (!tpl) return <main class="main"><div class="empty-state">Create a template first (Templates in the sidebar).</div></main>;
   const fields = tpl.tv.fields;
   const missing = fields.filter((f) => f.required && !(values[f.id] ?? '').trim());
@@ -411,13 +424,14 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
                   placeholder={f.type === 'totp' ? 'Base32 seed' : ''} value={values[f.id] ?? ''} onInput={(e) => setValues({ ...values, [f.id]: (e.target as HTMLInputElement).value })} />
                 {f.type === 'secret' && <>
                   <button class="ib" aria-label={show[f.id] ? 'Hide' : 'Show'} onClick={() => setShow({ ...show, [f.id]: !show[f.id] })}><Icon n={show[f.id] ? 'eyeoff' : 'eye'} s={16} /></button>
-                  <button class="ib" aria-label="Generate password" title="Generate" onClick={() => { setValues({ ...values, [f.id]: genPassword() }); setShow({ ...show, [f.id]: true }); }}><Icon n="refresh" s={16} /></button>
+                  <button class="ib" aria-label="Generate password" title="Generate" onClick={() => setGenFor(f.id)}><Icon n="key" s={16} /></button>
                 </>}
               </div>
             )}
           </div>
         ))}
       </div>
+      {genFor && <Generator onClose={() => setGenFor(null)} onUse={(p) => { setValues({ ...values, [genFor]: p }); setShow({ ...show, [genFor]: true }); }} />}
       {dropped.length > 0 && <div class="banner warn">Fields no longer in the template: {dropped.map((f) => f.label).join(', ')}. Their values stay readable in history.</div>}
       <div class="row" style={{ justifyContent: 'flex-end' }}>
         <button class="btn ghost" onClick={() => go(entry ? `#/f/${folder.id}/e/${entry.id}` : `#/f/${folder.id}`)}>Cancel</button>

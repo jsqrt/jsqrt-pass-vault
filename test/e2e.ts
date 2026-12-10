@@ -151,6 +151,237 @@ const hostingKey = gv.keys.get(e.scopeId)!;
     'an older revision cannot be rewritten', /latest revision/);
 }
 
+const payrollEarly = await gv.createFolder('Old payroll', finance); await gv.load();
+// ---- sharing by email: a guest without a key file reads chosen entries after a code sent to their address
+{
+  const P = await import('../shared/proto');
+  const { execSync } = await import('node:child_process');
+  const post = (path: string, body: unknown) => api.call('POST', path, body, { auth: false });
+  const parse = async (link: string) => { const [id, secret] = link.split('/#/s/')[1].split('.'); return { id, secret, auth: await P.shareAuthToken(secret) }; };
+  const signIn = async (g: { id: string; secret: string; auth: string }) => {
+    const c = await post('/api/share/code', { id: g.id, auth: g.auth });
+    const r = await post('/api/share/verify', { id: g.id, auth: g.auth, code: c.echo });
+    const key = await C.importScopeKey(g.id, 1, await P.openWithSecret(g.secret, g.id, r.inner));
+    const items: { id: string; head: any }[] = [];
+    for (const i of r.items) items.push({ id: i.node_id, head: await C.open(key, `item:${i.node_id}`, i.head) });
+    return { session: r.session as string, key, items, fields: r.fields as any[] };
+  };
+  const reveal = async (s: { session: string; key: any }, node: string, field: string) =>
+    (await C.open(s.key, `secret:${node}:${field}`, (await post('/api/share/reveal', { session: s.session, node, field })).ct)).value;
+  const pw = val('Password');
+
+  ok(gv.sharing, 'the server says sharing by email is available');
+  await rejects(gv.createShare('folder', atlantic, 'client@example.org', 'forever' as any), 'a share without an end is refused', /how long/);
+  await rejects(gv.createShare('folder', atlantic, 'not-an-address', '7d'), 'a share needs an email address', /Bad share/);
+  const made = await gv.createShare('folder', atlantic, 'Client@Example.org', '7d');
+  ok(made.link && !made.sent && made.expiresAt > Date.now() + 6 * 86400000, 'without Resend the link comes back to the sharer; the share lasts 7 days');
+  await gv.load();
+  const sh = gv.shares[0];
+  ok(gv.shares.length === 1 && sh.email === 'client@example.org' && sh.key && sh.scopes.length === 2 && gv.sharesOfEntry(gv.entries.get(eid)!).length === 1 && gv.sharesOfFolder(gv.folders.get(hosting)!).length === 1,
+    'the share covers the folder and its subfolder; members who hold them can open the share key');
+  const stored = JSON.stringify(await api.call('GET', '/api/shares'));
+  ok(!stored.includes('n3w') && !stored.includes('Production FTP') && !stored.includes(made.link!.split('.').pop()!), 'what the server keeps of a share has no plaintext and no link secret');
+
+  const g = await parse(made.link!);
+  await rejects(post('/api/share/info', { id: g.id, auth: 'a'.repeat(64) }), 'a link with the wrong secret is refused', /not valid/);
+  const info = await post('/api/share/info', { id: g.id, auth: g.auth });
+  ok(info.workspace === 'Acme' && info.entries === 1 && info.email === 'c•••@example.org' && info.by === 'Alice A.', 'the guest is told who shared how much, with the address masked');
+  await rejects(post('/api/share/verify', { id: g.id, auth: g.auth, code: '000000' }), 'no entry without a code having been sent', /expired/);
+  const c1 = await post('/api/share/code', { id: g.id, auth: g.auth });
+  ok(/^\d{6}$/.test(c1.echo), 'a 6-digit code is issued (echoed only because this local server has OTP_ECHO)');
+  await rejects(post('/api/share/code', { id: g.id, auth: g.auth }), 'a second code cannot be requested right away', /moment ago/);
+  await rejects(post('/api/share/verify', { id: g.id, auth: g.auth, code: c1.echo === '000000' ? '000001' : '000000' }), 'a wrong code is refused', /Wrong code/);
+  const v1 = await post('/api/share/verify', { id: g.id, auth: g.auth, code: c1.echo });
+  await rejects(post('/api/share/verify', { id: g.id, auth: g.auth, code: c1.echo }), 'a code works once', /expired/);
+  const key = await C.importScopeKey(g.id, 1, await P.openWithSecret(g.secret, g.id, v1.inner));
+  const head = await C.open(key, `item:${eid}`, v1.items[0].head);
+  ok(v1.items.length === 1 && head.title === 'Production FTP (main)' && head.folder === 'Atlantic Foods / Hosting' && head.type === 'FTP access', 'the guest decrypts the entry with the secret from the link');
+  ok(head.fields.find((x: any) => x.id === pw).value === undefined && !JSON.stringify(head).includes('n3w') && head.fields.find((x: any) => x.id === val('Host')).value === 'ftp.example.net',
+    'the listing has the plain fields; the password is not in it');
+  await rejects(P.openWithSecret(P.b64url(crypto.getRandomValues(new Uint8Array(32))), g.id, v1.inner), 'what the server hands over is useless without the secret from the link');
+  const s1 = { session: v1.session, key };
+  ok((await reveal(s1, eid, pw)) === 'n3w', 'the password comes on request');
+  await gv.loadShares();
+  ok(gv.viewsOf(gv.shares[0]) === 1 && gv.viewsOf(gv.shares[0], eid) === 1, 'that request is counted for the sharer');
+  await rejects(post('/api/share/reveal', { session: C.randomId(32), node: eid, field: pw }), 'a secret is not served without a session', /session has ended/);
+
+  // the copy follows the entry
+  e = gv.entries.get(eid)!;
+  await gv.saveEntry({ ...e, values: { ...e.values, [pw]: 'r0tated' } }, ['Password']); await gv.load();
+  ok((await reveal(s1, eid, pw)) === 'r0tated', 'after the owner changes the password the guest gets the new one');
+  bv = await as(bobKf);
+  e = bv.entries.get(eid)!;
+  ok(bv.sharesOfEntry(e).length === 1 && !!bv.shares[0].key, 'an editor who holds the folder can keep the copy current');
+  await bv.saveEntry({ ...e, title: 'Production FTP' }, ['Title']); await bv.load();
+  await rejects(bv.createShare('entry', eid, 'x@example.org', '1d'), 'an editor cannot share by email', /Insufficient role/);
+  await rejects(bv.revokeShare(sh.id), 'an editor cannot end a share', /Insufficient role/);
+  gv = await as(ownerKf);
+  e = gv.entries.get(eid)!;
+  {
+    const { id, ver, scopeId, ...data } = e, hk = gv.keys.get(scopeId)!;
+    await rejects(api.call('POST', '/api/nodes/batch', { ops: [{ op: 'put', id, scope_id: scopeId, kind: 'entry', ver, kv: hk.version, ct: await C.seal(hk, `node:${id}`, { ...data, title: 'No copy' }) }] }),
+      'a shared entry cannot be saved without its copy for the share', /shared by email/);
+  }
+  const api2 = [...gv.templates.values()].find((t) => t.name === 'API key')!;
+  const kf = api2.versions[0].fields.find((x) => x.label === 'Key')!.id;
+  const eid2 = await gv.saveEntry({ id: '', folderId: hosting, title: 'CDN token', templateId: api2.id, templateVersion: 1, values: { [kf]: 'tok-1' }, status: { state: 'ok', by: gv.me.userId, at: Date.now() }, order: 1 }, []);
+  await gv.load();
+  let s2 = await signIn(g);
+  ok(s2.items.length === 2 && s2.items.some((i) => i.head.title === 'Production FTP') && s2.items.some((i) => i.id === eid2), "an entry added to the shared folder is shared too; the editor's rename arrived");
+  ok(!(await api.call('GET', '/api/audit')).audit.some((a: any) => a.action.startsWith('share.') && JSON.stringify(a).includes('tok-1')) && (await api.call('GET', '/api/audit')).audit.some((a: any) => a.action === 'share.reveal'),
+    'opening a secret is written to the audit log');
+
+  // folder key rotation keeps the share readable for members
+  const atlanticScope = gv.folders.get(atlantic)!.scopeId;
+  await gv.rotateScope(atlanticScope); await gv.load();
+  {
+    const w = (await api.call('GET', '/api/shares')).wraps.find((x: any) => x.scope_id === atlanticScope), ak = gv.keys.get(atlanticScope)!;
+    ok(ak.version === 2 && w.key_version === 2 && (await C.open(ak, `share:${g.id}`, w.wrapped)).k === P.b64(gv.shares[0].key!.raw), 'after a folder key is rotated the share key is sealed with the new one');
+  }
+  e = gv.entries.get(eid2)!;
+  await gv.saveEntry({ ...e, values: { [kf]: 'tok-2' } }, ['Key']); await gv.load();
+  ok((await reveal(s2, eid2, kf)) === 'tok-2', 'and edits keep reaching the guest');
+
+  // an entry moved out of the shared folder leaves the share
+  await gv.moveEntry(gv.entries.get(eid2)!, finance); await gv.load();
+  await rejects(reveal(s2, eid2, kf), 'an entry moved out of the shared folder is no longer served', /Not found/);
+  s2 = await signIn(g);
+  ok(s2.items.length === 1 && s2.items[0].id === eid, 'and is gone from the listing');
+
+  // one entry shared on its own
+  const one = await gv.createShare('entry', eid2, 'auditor@example.org', '1h'); await gv.load();
+  const g2 = await parse(one.link!);
+  let s3 = await signIn(g2);
+  ok(s3.items.length === 1 && s3.items[0].head.title === 'CDN token' && s3.items[0].head.folder === 'Finance' && (await reveal(s3, eid2, kf)) === 'tok-2', 'a single entry can be shared; the guest sees only that entry');
+  await rejects(reveal(s3, eid, pw), "one share's session does not open another share's entries", /Not found/);
+  await gv.moveEntry(gv.entries.get(eid2)!, payrollEarly); await gv.load();
+  const moved = gv.shares.find((x) => x.id === g2.id)!;
+  ok(moved.scopeId === gv.folders.get(payrollEarly)!.scopeId && !!moved.key && (await reveal(s3, eid2, kf)) === 'tok-2', 'the share follows its entry to another folder');
+  await gv.deleteEntry(gv.entries.get(eid2)!); await gv.load();
+  await rejects(post('/api/share/info', { id: g2.id, auth: g2.auth }), 'deleting the entry ends its share', /not valid/);
+  const gone = gv.shares.find((x) => x.id === g2.id)!;
+  ok(gone.endReason === 'deleted' && gv.viewsOf(gone) === 2 && gv.seenThroughEnded(eid2).length === 1, 'the ended share keeps its view count, so the sharer knows what to change');
+  await gv.forgetShare(g2.id); await gv.load();
+  ok(!gv.shares.some((x) => x.id === g2.id), 'an ended share can be dismissed');
+
+  // isolation, revocation, expiry
+  await as(second.ownerKf);
+  await rejects(api.call('POST', `/api/shares/${g.id}/revoke`, {}), 'another workspace cannot end a foreign share', /Not found/);
+  ok((await api.call('GET', '/api/shares')).shares.length === 0, 'another workspace does not see it either');
+  gv = await as(ownerKf);
+  const temp = await gv.createShare('entry', eid, 'temp@example.org', '1h');
+  const g3 = await parse(temp.link!);
+  const s4 = await signIn(g3);
+  // time cannot be waited out in a test: the row is aged in the local database, as the clock would
+  execSync(`npx wrangler d1 execute jsqrt-pass-vault --local --command "UPDATE shares SET expires_at = 1000 WHERE id = '${g3.id}'"`, { stdio: 'ignore' });
+  await rejects(reveal(s4, eid, pw), 'a share past its time serves nothing, even to an open session', /session has ended/);
+  await rejects(post('/api/share/info', { id: g3.id, auth: g3.auth }), 'and its link stops working', /not valid/);
+  await gv.load();
+  ok(gv.shares.find((x) => x.id === g3.id)?.endReason === 'expired' && !gv.sharesOfEntry(gv.entries.get(eid)!).some((x) => x.id === g3.id), 'the expired share is ended and its ciphertext removed');
+  await gv.revokeShare(g.id); await gv.load();
+  await rejects(reveal(s2, eid, pw), 'after revoking, an open session gets nothing', /session has ended/);
+  await rejects(post('/api/share/info', { id: g.id, auth: g.auth }), 'and the link is dead', /not valid/);
+  ok(gv.sharesOfEntry(gv.entries.get(eid)!).length === 0 && gv.seenThroughEnded(eid).length === 1, 'the entry is no longer shared; that its password was seen stays on record');
+  e = gv.entries.get(eid)!;
+  await gv.saveEntry({ ...e, title: 'Production FTP (main)', values: { ...e.values, [pw]: 'n3w' } }, ['Title', 'Password']); await gv.load();
+  for (const x of gv.shares) await gv.forgetShare(x.id);
+  await gv.load();
+}
+
+// ---- secure tunnel: someone outside sends text and files in; one address reads them after a code
+{
+  const P = await import('../shared/proto');
+  const T = await import('../web/src/tunnel');
+  const { execSync } = await import('node:child_process');
+  const post = (path: string, body: unknown) => api.call('POST', path, body, { auth: false });
+  const enc = (s: string) => P.enc.encode(s), dec = (u: Uint8Array) => P.dec.decode(u);
+  const forgetCode = () => execSync(`npx wrangler d1 execute jsqrt-pass-vault --local --command "DELETE FROM tunnel_codes"`, { stdio: 'ignore' }); // skips the 30 s between codes
+  const parse = (link: string) => { const [id, secret] = link.split('/#/t/')[1].split('.'); return T.tunnelLink(id, secret); };
+  const file = (name: string, bytes: Uint8Array<ArrayBuffer>) => ({ name, type: 'text/plain', size: bytes.length, read: async (a: number, b: number) => bytes.slice(a, b) });
+  const read = async (l: any) => T.readTunnel(l, (await T.requestCode(l)).echo!);
+
+  await rejects(gv.createTunnel('team@example.org', 'Hosting', 'forever' as any), 'a tunnel without an end is refused', /how long/);
+  await rejects(gv.createTunnel('nobody', '', '7d'), 'a tunnel needs a reader address', /Bad tunnel/);
+  const made = await gv.createTunnel('Team@Example.org', 'Hosting access', '7d');
+  const l = await parse(made.link);
+  let mine = await gv.loadTunnels();
+  ok(mine.length === 1 && mine[0].email === 'team@example.org' && mine[0].link === made.link && mine[0].drops === 0 && made.expiresAt > Date.now() + 6 * 86400000,
+    'a member opens a tunnel for 7 days and can copy its link again later');
+  const stored = JSON.stringify(await api.call('GET', '/api/tunnels'));
+  ok(!stored.includes(l.secret), 'the server keeps the link secret only sealed');
+
+  await rejects(post('/api/tunnel/info', { id: l.id, auth: 'a'.repeat(64) }), 'a tunnel link with the wrong secret is refused', /not valid/);
+  const info = await T.tunnelInfo(l);
+  ok(info.email === 'team@example.org' && info.label === 'Hosting access' && info.workspace === 'Acme' && info.by === 'Alice A.' && !info.full,
+    'the sender is shown, in full, the address that will read');
+
+  await rejects(T.sendDrop(l, info.serverKey, '  ', []), 'an empty delivery is not sent', /Type something/);
+  await T.sendDrop(l, info.serverKey, 'Login: admin\nPassword: tunnel-pass-1', []);
+  const big = crypto.getRandomValues(new Uint8Array(65536));
+  const two = new Uint8Array(P.TUNNEL_CHUNK + 1000); for (let i = 0; i < two.length; i += 65536) two.set(big.subarray(0, Math.min(65536, two.length - i)), i);
+  let steps = 0;
+  await T.sendDrop(l, info.serverKey, '', [file('keys.txt', enc('ssh-private-key')), file('dump.bin', two)], () => steps++);
+  ok(steps === 5, 'a file larger than one piece is sent in pieces, with progress');
+  const raw = execSync(`npx wrangler d1 execute jsqrt-pass-vault --local --json --command "SELECT head, escrow, (SELECT group_concat(substr(ct,1,2000)) FROM tunnel_chunks) c FROM tunnel_drops"`, { encoding: 'utf8' });
+  ok(!raw.includes('tunnel-pass-1') && !raw.includes('keys.txt') && !raw.includes(P.b64(enc('ssh-private-key'))), 'what the server stores of a delivery has no plaintext: text, file names and file contents are ciphertext');
+
+  await rejects(post('/api/tunnel/verify', { id: l.id, auth: l.auth, code: '000000' }), 'the link alone does not read a tunnel', /expired/);
+  const c1 = await T.requestCode(l);
+  await rejects(T.readTunnel(l, c1.echo === '000000' ? '000001' : '000000'), 'a wrong code is refused', /Wrong code/);
+  const r1 = await T.readTunnel(l, c1.echo!);
+  await rejects(T.readTunnel(l, c1.echo!), 'a tunnel code works once', /expired/);
+  const textDrop = r1.drops.find((d) => d.head.text)!, fileDrop = r1.drops.find((d) => d.head.files.length)!;
+  ok(r1.drops.length === 2 && textDrop.head.text === 'Login: admin\nPassword: tunnel-pass-1', 'after the code the reader decrypts the text');
+  const back = await T.readFile(r1.session, fileDrop, 1);
+  ok(fileDrop.head.files.map((f) => f.name).join() === 'keys.txt,dump.bin' && dec(await T.readFile(r1.session, fileDrop, 0)) === 'ssh-private-key'
+    && back.length === two.length && back.every((x, i) => x === two[i]), 'and downloads the files byte for byte');
+  await rejects(T.readFile(C.randomId(32), fileDrop, 0), 'a file is not served without a session', /session has ended/);
+  forgetCode();
+  const handed = await post('/api/tunnel/verify', { id: l.id, auth: l.auth, code: (await T.requestCode(l)).echo });
+  await rejects(P.openWithSecret(P.b64url(crypto.getRandomValues(new Uint8Array(32))), handed.drops[0].id, handed.drops[0].inner), 'what the server hands over after a code still needs the secret from the link');
+
+  // a delivery that was started and not finished is not shown; pieces outside what was declared are refused
+  const half = C.randomId(16), hk = await C.importScopeKey(half, 1, crypto.getRandomValues(new Uint8Array(32)));
+  await post('/api/tunnel/drop', { id: l.id, auth: l.auth, drop: half, files: [2], size: 10, head: await C.seal(hk, 'head', { text: '', files: [] }), escrow: await P.sealToServer(info.serverKey, half, await P.sealWithSecret(l.secret, half, hk.raw)) });
+  await post('/api/tunnel/chunk', { id: l.id, auth: l.auth, drop: half, file: 0, seq: 0, ct: await C.sealBytes(hk, 'file:0:0', enc('x')) });
+  await rejects(post('/api/tunnel/chunk', { id: l.id, auth: l.auth, drop: half, file: 0, seq: 2, ct: 'AAAA' }), 'a piece beyond what was declared is refused', /Bad piece/);
+  await rejects(post('/api/tunnel/done', { id: l.id, auth: l.auth, drop: half }), 'a delivery with missing pieces cannot be finished', /did not arrive/);
+  forgetCode();
+  ok((await read(l)).drops.length === 2, 'an unfinished delivery is not shown to the reader');
+  await rejects(post('/api/tunnel/drop', { id: l.id, auth: l.auth, drop: C.randomId(16), files: [], size: P.TUNNEL_TOTAL_MAX, head: 'AAAA', escrow: 'AAAA' }), 'a delivery cannot declare more than a tunnel holds', /Too large/);
+
+  mine = await gv.loadTunnels();
+  ok(mine[0].drops === 2 && mine[0].dropsTotal === 2 && mine[0].opens === 3 && mine[0].bytes === two.length + 15, 'the member sees how much arrived and how often it was read, not the content');
+  const audit = (await api.call('GET', '/api/audit')).audit;
+  ok(audit.some((a: any) => a.action === 'tunnel.drop') && audit.some((a: any) => a.action === 'tunnel.open') && audit.some((a: any) => a.action === 'tunnel.badcode'), 'deliveries, readings and wrong codes are in the audit log');
+
+  // an editor opens tunnels too, and sees only their own; another workspace sees neither
+  const bv2 = await as(bobKf);
+  ok((await bv2.loadTunnels()).length === 0, "an editor does not see another member's tunnel");
+  await rejects(bv2.revokeTunnel(l.id), "nor can they close it", /Insufficient role/);
+  const bobs = await bv2.createTunnel('bob-inbox@example.org', '', '1h');
+  ok((await bv2.loadTunnels()).length === 1, 'any member with an account can open a tunnel');
+  gv = await as(ownerKf);
+  ok((await gv.loadTunnels()).length === 2, "an admin sees the workspace's tunnels");
+
+  // time limit and closing
+  const bl = await parse(bobs.link);
+  await T.sendDrop(bl, info.serverKey, 'for bob', []);
+  const bs = await read(bl);
+  execSync(`npx wrangler d1 execute jsqrt-pass-vault --local --command "UPDATE tunnels SET expires_at = 1000 WHERE id = '${bl.id}'"`, { stdio: 'ignore' });
+  await rejects(T.tunnelInfo(bl), 'a tunnel past its time accepts nothing', /not valid/);
+  await rejects(post('/api/tunnel/file', { session: bs.session, drop: bs.drops[0].id, file: 0, seq: 0 }), 'and serves nothing, even to an open session', /session has ended/);
+  const ended = (await gv.loadTunnels()).find((t) => t.id === bl.id)!;
+  ok(ended.endReason === 'expired' && ended.drops === 0 && ended.dropsTotal === 1 && !ended.link, 'the expired tunnel is ended and what it held is deleted');
+  await gv.revokeTunnel(l.id);
+  await rejects(T.sendDrop(l, info.serverKey, 'late', []), 'a closed tunnel accepts nothing', /not valid/);
+  const left = JSON.parse(execSync(`npx wrangler d1 execute jsqrt-pass-vault --local --json --command "SELECT (SELECT COUNT(*) FROM tunnel_drops) d, (SELECT COUNT(*) FROM tunnel_chunks) c, (SELECT COUNT(*) FROM tunnel_sessions) s"`, { encoding: 'utf8' }))[0].results[0];
+  ok(left.d === 0 && left.c === 0 && left.s === 0, 'closing deletes the deliveries, the file pieces and the sessions');
+  await rejects(gv.forgetTunnel(C.randomId(16)), 'an unknown tunnel cannot be dismissed', /Not found/);
+  for (const t of await gv.loadTunnels()) await gv.forgetTunnel(t.id);
+  ok((await gv.loadTunnels()).length === 0, 'ended tunnels can be dismissed');
+}
+
 // ---- a second invite for someone who already registered is not burned
 const carol1 = (await gv.invite('carol@example.com', 'editor', [])).link.split('/').pop();
 const carol2 = (await gv.invite('carol@example.com', 'editor', [])).link.split('/').pop();
@@ -214,7 +445,7 @@ await rejects(staleTab.saveEntry({ id: '', folderId: hosting, title: 'Written wi
   'a tab that still holds the old folder key cannot write', /rotated/);
 ok(gv.entries.get(eid)?.values[val('Password')] === 'n3w' && gv.keys.get(gv.folders.get(hosting)!.scopeId)!.version === 2, 'data re-encrypted under key version 2');
 ok(gv.path(hosting).map((f) => f.name).join('/') === 'Clients/Atlantic Foods/Hosting', 'folder names are re-sealed with the new folder keys');
-ok((await gv.revisions(eid)).length === 2, 'revisions survive rotation');
+ok((await gv.revisions(eid)).length === 5, 'revisions survive rotation');
 
 // ---- recovery key
 const rv = await as(recKf);
@@ -248,7 +479,7 @@ await rejects(api.call('GET', '/api/sync'), 'blocked owner key is refused', /blo
 
 // ---- limits (last: they use up this IP's allowance)
 const big = await realFetch(BASE + '/api/workspaces', { method: 'POST', headers: { 'X-Nonce': C.randomId(16), 'Content-Type': 'application/json' }, body: 'a'.repeat(9_000_000) });
-ok(big.status === 413, 'oversized body is refused');
+ok(big.status === 413, `oversized body is refused (${big.status})`);
 api.setIdentity(null);
 let limited: any = null, allowed = 0;
 for (let i = 0; i < 15 && !limited; i++) {

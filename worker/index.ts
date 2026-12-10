@@ -2,6 +2,8 @@
 import {
   enc, dec, b64, unb64, sha256Hex, randomId, importVerifyKey, importSignKey, sign, verify, keyIdOf,
   reqString, resString, certString, GRACE_MS, INVITE_TTL_MS, REQ_SKEW_MS, type PubJwk,
+  shareAuthToken, openAsServer, SHARE_TTLS, SHARE_CODE_TTL_MS, SHARE_CODE_RESEND_MS, SHARE_CODE_TRIES, SHARE_SESSION_MS,
+  TUNNEL_CHUNK, TUNNEL_MAX_FILES, TUNNEL_FILE_MAX, TUNNEL_DROP_MAX, TUNNEL_TOTAL_MAX, TUNNEL_MAX_DROPS, TUNNEL_LABEL_MAX,
 } from '../shared/proto';
 
 export interface Env {
@@ -9,6 +11,7 @@ export interface Env {
   ASSETS: Fetcher;
   SERVER_SIGNING_JWK: string; // secret: private ECDSA P-256 JWK used to sign every API response
   RESEND_API_KEY?: string;    // secret
+  OTP_ECHO?: string;          // local development only: "1" returns a share's sign-in code in the response instead of mailing it
   MAIL_FROM: string;
   APP_ORIGIN: string;
   OLD_HOSTS?: string;      // comma-separated former hostnames: every request to them is redirected to APP_ORIGIN
@@ -149,28 +152,94 @@ async function verifyCert(c: Ctx, cert: string, userId: string, keyId: string, r
 
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
 
-/** Returns null when the email went out, otherwise why it did not (shown to the owner next to the manual link). */
-async function sendInviteEmail(env: Env, to: string, link: string, inviter: string, workspace: string): Promise<string | null> {
+const mailBody = (inner: string) => `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#0D0D0D;line-height:1.6">${inner}</div>`;
+const mailButton = (link: string, text: string) => `<p><a href="${link}" style="display:inline-block;background:#0D0D0D;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none">${text}</a></p>`;
+const mailNote = (text: string) => `<p style="color:#6B6B6B;font-size:13px">${text}</p>`;
+const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ');
+
+/** Returns null when the email went out, otherwise why it did not (shown to the sender next to the manual link). */
+async function sendMail(env: Env, to: string, subject: string, html: string): Promise<string | null> {
   if (!env.RESEND_API_KEY) return 'Email sending is not configured on this server.';
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;color:#0D0D0D;line-height:1.6">
-<p>${escHtml(inviter)} invited you to the Vault workspace “${escHtml(workspace)}”.</p>
-<p><a href="${link}" style="display:inline-block;background:#0D0D0D;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none">Accept invite</a></p>
-<p style="color:#6B6B6B;font-size:13px">The link works once and expires in 24 hours. After you register, the workspace owner will hand you your key file directly.</p></div>`;
   try {
     const r = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject: `Your invite to ${workspace.replace(/[\r\n]+/g, ' ')} on Vault`, html }),
+      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject: oneLine(subject), html: mailBody(html) }),
     });
     if (r.ok) return null;
     let msg = '';
     try { msg = String((await r.json<any>())?.message ?? ''); } catch { /* not JSON */ }
-    console.error(`Resend refused the invite email: HTTP ${r.status} ${msg}`); // visible in `wrangler tail`
+    console.error(`Resend refused an email: HTTP ${r.status} ${msg}`); // visible in `wrangler tail`
     return `The email provider refused the message (HTTP ${r.status}${msg ? `: ${msg.slice(0, 200)}` : ''}).`;
   } catch (e) {
     console.error('Resend unreachable', e);
     return 'The email provider could not be reached.';
   }
+}
+const sendInviteEmail = (env: Env, to: string, link: string, inviter: string, workspace: string) => sendMail(env, to, `Your invite to ${workspace} on Vault`,
+  `<p>${escHtml(inviter)} invited you to the Vault workspace “${escHtml(workspace)}”.</p>${mailButton(link, 'Accept invite')}${mailNote('The link works once and expires in 24 hours. After you register, the workspace owner will hand you your key file directly.')}`);
+
+// ---------- sharing by email: what ends a share, and what keeps its copies in step with the entries ----------
+const SHARE_MAX_SCOPES = 100, SHARE_MAX_ITEMS = 500, SHARE_MAX_ACTIVE = 300;
+const sharingReady = (env: Env) => !!env.RESEND_API_KEY || env.OTP_ECHO === '1';
+
+/** Ending a share removes everything a guest could still be served; the view counters stay, without ciphertext. */
+function endShareStmts(db: D1Database, id: string, reason: 'revoked' | 'expired' | 'deleted'): D1PreparedStatement[] {
+  return [
+    db.prepare(`UPDATE shares SET ended_at=?, end_reason=?, escrow='' WHERE id=? AND ended_at IS NULL`).bind(now(), reason, id),
+    db.prepare('DELETE FROM share_scopes WHERE share_id=?').bind(id),
+    db.prepare('DELETE FROM share_items WHERE share_id=?').bind(id),
+    db.prepare('DELETE FROM share_codes WHERE share_id=?').bind(id),
+    db.prepare('DELETE FROM share_sessions WHERE share_id=?').bind(id),
+    db.prepare('DELETE FROM share_secrets WHERE share_id=? AND views=0').bind(id),
+    db.prepare(`UPDATE share_secrets SET ct='' WHERE share_id=?`).bind(id),
+  ];
+}
+/** Runs every hour and before a member's list is read: a share past its time is ended, not merely refused. */
+async function expireShares(db: D1Database) {
+  const due = await db.prepare('SELECT id FROM shares WHERE ended_at IS NULL AND expires_at <= ? LIMIT 50').bind(now()).all<any>();
+  if (due.results.length) await db.batch(due.results.flatMap((r) => endShareStmts(db, r.id, 'expired')));
+}
+
+type ShareCopy = { id: string; head: string; secrets?: Record<string, string>; wrapped?: string };
+/**
+ * An entry written into a folder that is shared by email (or an entry shared on its own) must come with its copy
+ * for every such share, sealed by the writer's browser: the server cannot make the copy, only insist on it.
+ */
+async function shareCopyStmts(db: D1Database, op: any, cur: { scope_id: string } | null, scopeKeyVersion: number): Promise<D1PreparedStatement[]> {
+  const required = (await db.prepare(
+    `SELECT s.id, s.kind, ss.scope_id cur FROM shares s JOIN share_scopes ss ON ss.share_id = s.id
+     WHERE s.ended_at IS NULL AND s.expires_at > ?2 AND ((s.kind='folder' AND ss.scope_id = ?1) OR (s.kind='entry' AND s.target_id = ?3))`)
+    .bind(op.scope_id, now(), op.id).all<any>()).results;
+  const out: D1PreparedStatement[] = [];
+  const given: ShareCopy[] = Array.isArray(op.shares) ? op.shares : [];
+  for (const r of required) {
+    const g = given.find((x) => x?.id === r.id);
+    if (!g || !isB64(g.head, 200_000)) fail(409, 'This entry is shared by email — reload and save again');
+    const secrets = Object.entries(g!.secrets ?? {});
+    if (secrets.length > 60 || secrets.some(([k, v]) => !isId(k) || !isB64(v, 200_000))) fail(400, 'Bad shared copy');
+    if (r.kind === 'entry' && r.cur !== op.scope_id) {
+      // The shared entry moves to another folder: the share key is re-sealed with that folder's key.
+      if (!isB64(g!.wrapped, 400) || !g!.wrapped) fail(409, 'This entry is shared by email — reload and move it again');
+      out.push(db.prepare('UPDATE share_scopes SET scope_id=?, key_version=?, wrapped=? WHERE share_id=?').bind(op.scope_id, scopeKeyVersion, g!.wrapped, r.id));
+      out.push(db.prepare('UPDATE shares SET scope_id=? WHERE id=?').bind(op.scope_id, r.id));
+    }
+    out.push(db.prepare(`INSERT INTO share_items (share_id,node_id,scope_id,head) VALUES (?,?,?,?)
+      ON CONFLICT(share_id,node_id) DO UPDATE SET head=excluded.head, scope_id=excluded.scope_id`).bind(r.id, op.id, op.scope_id, g!.head));
+    const had = (await db.prepare('SELECT field_id FROM share_secrets WHERE share_id=? AND node_id=?').bind(r.id, op.id).all<any>()).results;
+    for (const h of had) if (!secrets.some(([k]) => k === h.field_id)) out.push(db.prepare('DELETE FROM share_secrets WHERE share_id=? AND node_id=? AND field_id=?').bind(r.id, op.id, h.field_id));
+    for (const [k, v] of secrets) out.push(db.prepare(`INSERT INTO share_secrets (share_id,node_id,field_id,ct) VALUES (?,?,?,?)
+      ON CONFLICT(share_id,node_id,field_id) DO UPDATE SET ct=excluded.ct`).bind(r.id, op.id, k, v));
+  }
+  if (cur && cur.scope_id !== op.scope_id) {
+    // Moved out of a shared folder: its copy leaves the shares it no longer belongs to.
+    const keep = required.map((r) => r.id);
+    const not = keep.length ? ` AND share_id NOT IN (${keep.map(() => '?').join(',')})` : '';
+    out.push(db.prepare(`DELETE FROM share_items WHERE node_id=?${not}`).bind(op.id, ...keep));
+    out.push(db.prepare(`DELETE FROM share_secrets WHERE node_id=? AND views=0${not}`).bind(op.id, ...keep));
+    out.push(db.prepare(`UPDATE share_secrets SET ct='' WHERE node_id=?${not}`).bind(op.id, ...keep));
+  }
+  return out;
 }
 
 // ---------- routes ----------
@@ -269,7 +338,7 @@ route('GET', '/api/sync', true, async (c) => {
   const nodes = await db.prepare(
     `SELECT n.id, n.scope_id, n.kind, n.ver, n.ct FROM nodes n JOIN grants g ON g.scope_id = n.scope_id AND g.key_id = ? WHERE n.deleted = 0`).bind(c.me!.keyId).all<any>();
   const users = await db.prepare(`SELECT id, name, role FROM users WHERE ws_id = ?`).bind(ws(c)).all<any>();
-  return { scopes: scopes.results, nodes: nodes.results, users: users.results };
+  return { scopes: scopes.results, nodes: nodes.results, users: users.results, shares: await sharesFor(c) };
 });
 
 route('POST', '/api/nodes/batch', true, async (c) => {
@@ -338,6 +407,7 @@ route('POST', '/api/nodes/batch', true, async (c) => {
             .bind(r.id, op.id, op.scope_id, me.userId, op.id, r.ct));
         }
       }
+      if (op.kind === 'entry') stmts.push(...await shareCopyStmts(db, op, cur, keyVer.get(op.scope_id)!));
       touched.push(`${op.kind}:${op.id}`);
     } else if (op.op === 'delete') {
       if (!cur) fail(404, 'Not found');
@@ -345,6 +415,13 @@ route('POST', '/api/nodes/batch', true, async (c) => {
       if (!(await holds(cur.scope_id))) fail(403, 'No access');
       if (cur.ver !== op.ver) fail(409, 'Changed by someone else — reload');
       stmts.push(db.prepare('UPDATE nodes SET deleted=1, ver=ver+1 WHERE id=?').bind(op.id));
+      if (cur.kind === 'entry') {
+        const own = await db.prepare(`SELECT id FROM shares WHERE kind='entry' AND target_id=? AND ended_at IS NULL`).bind(op.id).all<any>();
+        for (const s of own.results) stmts.push(...endShareStmts(db, s.id, 'deleted'));
+        stmts.push(db.prepare('DELETE FROM share_items WHERE node_id=?').bind(op.id));
+        stmts.push(db.prepare('DELETE FROM share_secrets WHERE node_id=? AND views=0').bind(op.id));
+        stmts.push(db.prepare(`UPDATE share_secrets SET ct='' WHERE node_id=?`).bind(op.id));
+      }
       touched.push(`delete:${cur.kind}:${op.id}`);
     } else fail(400, 'Bad op');
   }
@@ -443,6 +520,7 @@ route('POST', '/api/scopes/:id/rotate', true, async (c, p) => {
   const b = json(c);
   const db = c.env.DB;
   if (!(await holdsScope(c, p.id))) fail(403, 'You do not hold this folder');
+  await expireShares(db);
   const s = await db.prepare('SELECT key_version FROM scopes WHERE id=?').bind(p.id).first<any>();
   if (!s || b.fromVersion !== s.key_version) fail(409, 'Rotated by someone else — reload');
   const nodeCount = (await db.prepare('SELECT COUNT(*) n FROM nodes WHERE scope_id=?').bind(p.id).first<any>()).n;
@@ -469,6 +547,13 @@ route('POST', '/api/scopes/:id/rotate', true, async (c, p) => {
   for (const [kid, w] of Object.entries(grants)) {
     if (!isId(kid) || !isB64(w)) fail(400, 'Bad grant');
     stmts.push(db.prepare(`INSERT INTO grants (scope_id,key_id,key_version,wrapped) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM keys WHERE id=? AND ws_id=? AND status='active')`).bind(p.id, kid, v, w, kid, ws(c)));
+  }
+  // A share key sealed with the old folder key is re-sealed with the new one by the same browser.
+  const shareWraps: Record<string, string> = b.shareWraps ?? {};
+  const sealed = await db.prepare('SELECT ss.share_id FROM share_scopes ss JOIN shares s ON s.id=ss.share_id WHERE ss.scope_id=? AND s.ended_at IS NULL').bind(p.id).all<any>();
+  for (const r of sealed.results) {
+    if (!shareWraps[r.share_id] || !isB64(shareWraps[r.share_id], 400)) fail(409, 'A share by email changed — reload and retry');
+    stmts.push(db.prepare('UPDATE share_scopes SET wrapped=?, key_version=? WHERE share_id=? AND scope_id=?').bind(shareWraps[r.share_id], v, r.share_id, p.id));
   }
   for (const n of b.nodes) { if (!isId(n.id) || !isB64(n.ct)) fail(400, 'Bad node'); stmts.push(db.prepare('UPDATE nodes SET ct=?, ver=ver+1 WHERE id=? AND scope_id=?').bind(n.ct, n.id, p.id)); }
   for (const r of b.revisions) { if (!isId(r.id) || !isB64(r.ct)) fail(400, 'Bad revision'); stmts.push(db.prepare('UPDATE revisions SET ct=? WHERE id=? AND scope_id=?').bind(r.ct, r.id, p.id)); }
@@ -582,13 +667,436 @@ route('GET', '/api/audit', true, async (c) => {
   return { audit: r.results };
 });
 
+// ---------- sharing by email: the member's side ----------
+const shareLink = (env: Env, id: string, secret: string) => `${env.APP_ORIGIN}/#/s/${id}.${secret}`;
+const isSecret = (s: unknown) => typeof s === 'string' && /^[A-Za-z0-9_-]{43}$/.test(s);
+const maskEmail = (e: string) => e.replace(/^(.)[^@]*(@.*)$/, '$1•••$2');
+
+/** The shares a member can see: those of folders their key opens. Sent with every sync, so it costs no request. */
+async function sharesFor(c: Ctx) {
+  const db = c.env.DB, k = c.me!.keyId;
+  await expireShares(db);
+  const mine = `(EXISTS (SELECT 1 FROM grants g WHERE g.scope_id = s.scope_id AND g.key_id = ?1)
+    OR EXISTS (SELECT 1 FROM share_scopes ss JOIN grants g ON g.scope_id = ss.scope_id AND g.key_id = ?1 WHERE ss.share_id = s.id))`;
+  const shares = await db.prepare(
+    `SELECT s.id, s.email, s.kind, s.target_id, s.scope_id, s.created_by, s.created_at, s.expires_at, s.ended_at, s.end_reason
+     FROM shares s WHERE s.ws_id = ?2 AND ${mine} ORDER BY s.created_at DESC LIMIT 500`).bind(k, ws(c)).all<any>();
+  const wraps = await db.prepare(
+    `SELECT ss.share_id, ss.scope_id, ss.key_version, ss.wrapped FROM share_scopes ss JOIN shares s ON s.id = ss.share_id
+     JOIN grants g ON g.scope_id = ss.scope_id AND g.key_id = ?1 WHERE s.ws_id = ?2`).bind(k, ws(c)).all<any>();
+  const views = await db.prepare(
+    `SELECT x.share_id, x.node_id, x.field_id, x.views, x.last_view FROM share_secrets x JOIN shares s ON s.id = x.share_id
+     WHERE s.ws_id = ?2 AND x.views > 0 AND ${mine}`).bind(k, ws(c)).all<any>();
+  return { enabled: sharingReady(c.env), shares: shares.results, wraps: wraps.results, views: views.results };
+}
+route('GET', '/api/shares', true, sharesFor);
+
+route('POST', '/api/shares', true, async (c) => {
+  need(c, 'admin');
+  if (!sharingReady(c.env)) fail(400, 'Email is not set up on this server, so sharing by email is off');
+  const b = json(c), db = c.env.DB;
+  if (!isId(b.id) || !emailOk(b.email) || !['entry', 'folder'].includes(b.kind) || !isId(b.targetId) || !isId(b.scopeId)) fail(400, 'Bad share');
+  const ttl = SHARE_TTLS[String(b.ttl)];
+  if (!ttl) fail(400, 'Choose how long the access lasts');
+  if (!isSecret(b.secret) || !isB64(b.escrow, 2000) || !b.escrow) fail(400, 'Bad share key');
+  const scopes: any[] = Array.isArray(b.scopes) ? b.scopes : [], items: any[] = Array.isArray(b.items) ? b.items : [];
+  if (!scopes.length || scopes.length > SHARE_MAX_SCOPES || (b.kind === 'entry' && scopes.length !== 1)) fail(400, 'Too many folders for one share');
+  if (items.length > SHARE_MAX_ITEMS) fail(400, `One share holds at most ${SHARE_MAX_ITEMS} entries`);
+  if (!scopes.some((s) => s?.scope_id === b.scopeId)) fail(400, 'Bad share');
+  const dirScope = await dirScopeOf(c);
+  const scopeIds = new Set<string>();
+  for (const s of scopes) {
+    if (!isId(s?.scope_id) || !Number.isInteger(s.key_version) || !isB64(s.wrapped, 400) || !s.wrapped || scopeIds.has(s.scope_id)) fail(400, 'Bad share');
+    if (s.scope_id === dirScope || !(await holdsScope(c, s.scope_id))) fail(403, 'You do not hold a folder you tried to share');
+    const row = await db.prepare(`SELECT key_version FROM scopes WHERE id=? AND ws_id=? AND kind='folder'`).bind(s.scope_id, ws(c)).first<any>();
+    if (!row || row.key_version !== s.key_version) fail(409, 'Folder key was rotated — reload');
+    scopeIds.add(s.scope_id);
+  }
+  // What is shared is decided by the server's own list of entries, not by what the browser chose to send.
+  const target = await db.prepare('SELECT kind, scope_id, deleted FROM nodes WHERE id=?').bind(b.targetId).first<any>();
+  if (!target || target.deleted || target.kind !== b.kind) fail(404, 'Not found');
+  let expected: string[];
+  if (b.kind === 'entry') {
+    if (target.scope_id !== b.scopeId) fail(409, 'The entry was moved — reload');
+    expected = [b.targetId];
+  } else {
+    if (target.scope_id !== dirScope) fail(404, 'Not found');
+    expected = [];
+    for (const sid of scopeIds) {
+      const r = await db.prepare(`SELECT id FROM nodes WHERE scope_id=? AND kind='entry' AND deleted=0`).bind(sid).all<any>();
+      for (const n of r.results) expected.push(n.id);
+    }
+  }
+  const sent = new Map<string, any>(items.map((i) => [i?.node_id, i]));
+  if (sent.size !== items.length || expected.length !== items.length || expected.some((id) => !sent.has(id))) fail(409, 'The folder changed — reload and share again');
+  const active = await db.prepare('SELECT COUNT(*) n FROM shares WHERE ws_id=? AND ended_at IS NULL').bind(ws(c)).first<any>();
+  if (active.n >= SHARE_MAX_ACTIVE) fail(409, 'Too many active shares in this workspace');
+
+  const t = now(), email = b.email.toLowerCase();
+  const stmts: D1PreparedStatement[] = [
+    db.prepare(`INSERT INTO shares (id,ws_id,email,kind,target_id,scope_id,auth_hash,escrow,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      .bind(b.id, ws(c), email, b.kind, b.targetId, b.scopeId, await sha256Hex(await shareAuthToken(b.secret)), b.escrow, c.me!.userId, t, t + ttl),
+  ];
+  for (const s of scopes) stmts.push(db.prepare('INSERT INTO share_scopes (share_id,scope_id,key_version,wrapped) VALUES (?,?,?,?)').bind(b.id, s.scope_id, s.key_version, s.wrapped));
+  for (const i of items) {
+    const secrets = Object.entries(i.secrets ?? {});
+    if (!isId(i.scope_id) || !scopeIds.has(i.scope_id) || !isB64(i.head, 200_000) || !i.head || secrets.length > 60) fail(400, 'Bad shared copy');
+    stmts.push(db.prepare('INSERT INTO share_items (share_id,node_id,scope_id,head) VALUES (?,?,?,?)').bind(b.id, i.node_id, i.scope_id, i.head));
+    for (const [k, v] of secrets) {
+      if (!isId(k) || !isB64(v, 200_000)) fail(400, 'Bad shared copy');
+      stmts.push(db.prepare('INSERT INTO share_secrets (share_id,node_id,field_id,ct) VALUES (?,?,?,?)').bind(b.id, i.node_id, k, v));
+    }
+  }
+  try { await db.batch(stmts); } catch (e) { console.error(e); fail(409, 'Could not create the share — reload and try again'); }
+  const me = c.me!, link = shareLink(c.env, b.id, b.secret);
+  const wsName = (await db.prepare('SELECT name FROM workspaces WHERE id=?').bind(ws(c)).first<any>())!.name;
+  const until = new Date(t + ttl).toUTCString();
+  const mailError = await sendMail(c.env, email, `${me.name} shared ${items.length === 1 ? 'a password' : `${items.length} passwords`} with you on Vault`,
+    `<p>${escHtml(me.name)} from “${escHtml(wsName)}” shared ${items.length === 1 ? 'an entry' : `${items.length} entries`} with you.</p>${mailButton(link, 'Open')}`
+    + mailNote(`You will be asked for a 6-digit code, sent to this address each time you open the link. Access ends on ${until}. Keep this email private: together with your mailbox it is all that is needed to read what was shared.`));
+  await audit(c, 'share.create', `${b.id}:${email}`);
+  // The link goes back only when the email did not: then the sender passes it on by hand.
+  return { ok: true, sent: !mailError, link: mailError ? link : null, mailError, expiresAt: t + ttl };
+});
+
+async function shareOfMine(c: Ctx, id: string) {
+  const s = await c.env.DB.prepare('SELECT id, scope_id, created_by, ended_at, email FROM shares WHERE id=? AND ws_id=?').bind(id, ws(c)).first<any>();
+  if (!s) fail(404, 'Not found');
+  if (s.created_by !== c.me!.userId && !(await holdsScope(c, s.scope_id))) fail(403, 'You do not hold this folder');
+  return s;
+}
+route('POST', '/api/shares/:id/revoke', true, async (c, p) => {
+  need(c, 'admin');
+  const s = await shareOfMine(c, p.id);
+  if (!s.ended_at) await c.env.DB.batch(endShareStmts(c.env.DB, p.id, 'revoked'));
+  await audit(c, 'share.revoke', `${p.id}:${s.email}`);
+  return { ok: true };
+});
+/** Removes the record of an ended share, once the passwords it showed have been dealt with. */
+route('POST', '/api/shares/:id/forget', true, async (c, p) => {
+  need(c, 'admin');
+  const s = await shareOfMine(c, p.id);
+  if (!s.ended_at) fail(400, 'Revoke the share first');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM share_secrets WHERE share_id=?').bind(p.id),
+    c.env.DB.prepare('DELETE FROM shares WHERE id=?').bind(p.id),
+  ]);
+  await audit(c, 'share.forget', p.id);
+  return { ok: true };
+});
+
+// ---------- sharing by email: the guest's side (no key file, no account) ----------
+async function guestShare(c: Ctx, b: any) {
+  if (!isId(b.id) || typeof b.auth !== 'string' || !/^[0-9a-f]{64}$/.test(b.auth)) fail(404, 'This link is not valid any more');
+  const s = await c.env.DB.prepare(
+    `SELECT s.id, s.ws_id, s.email, s.auth_hash, s.escrow, s.expires_at, s.ended_at, w.name ws_name, u.name by_name
+     FROM shares s JOIN workspaces w ON w.id = s.ws_id LEFT JOIN users u ON u.id = s.created_by WHERE s.id = ?`).bind(b.id).first<any>();
+  if (!s || s.ended_at || s.expires_at <= now() || s.auth_hash !== (await sha256Hex(b.auth))) fail(404, 'This link is not valid any more');
+  return s;
+}
+const guestAudit = (c: Ctx, wsId: string, action: string, target: string) =>
+  c.env.DB.prepare('INSERT INTO audit (ws_id,ts,user_id,key_id,ip,action,target) VALUES (?,?,?,?,?,?,?)').bind(wsId, now(), null, null, c.ip, action, target).run();
+
+route('POST', '/api/share/info', false, async (c) => {
+  const s = await guestShare(c, json(c));
+  const n = await c.env.DB.prepare('SELECT COUNT(*) n FROM share_items WHERE share_id=?').bind(s.id).first<any>();
+  return { workspace: s.ws_name, by: s.by_name ?? '', email: maskEmail(s.email), expiresAt: s.expires_at, entries: n.n };
+});
+
+route('POST', '/api/share/code', false, async (c) => {
+  const s = await guestShare(c, json(c)), db = c.env.DB, t = now();
+  const last = await db.prepare('SELECT sent_at FROM share_codes WHERE share_id=?').bind(s.id).first<any>();
+  if (last && t - last.sent_at < SHARE_CODE_RESEND_MS) fail(429, 'A code was sent a moment ago — wait before asking for another', Math.ceil((SHARE_CODE_RESEND_MS - (t - last.sent_at)) / 1000) + 15);
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+  await db.prepare('INSERT OR REPLACE INTO share_codes (share_id,code_hash,sent_at,expires_at,tries) VALUES (?,?,?,?,0)')
+    .bind(s.id, await sha256Hex(`${s.id}|${code}`), t, t + SHARE_CODE_TTL_MS).run();
+  if (c.env.OTP_ECHO === '1') return { ok: true, echo: code };
+  const err = await sendMail(c.env, s.email, `${code} is your Vault code`,
+    `<p>Your code to open what ${escHtml(s.by_name ?? 'a Vault member')} shared with you:</p><p style="font-size:28px;font-weight:600;letter-spacing:4px;font-family:ui-monospace,monospace">${code}</p>`
+    + mailNote('It works once, for 10 minutes. If you did not ask for it, somebody has your link: tell the person who shared it with you.'));
+  if (err) { await db.prepare('DELETE FROM share_codes WHERE share_id=?').bind(s.id).run(); fail(502, 'The code could not be sent — try again in a minute'); }
+  return { ok: true };
+});
+
+route('POST', '/api/share/verify', false, async (c) => {
+  const b = json(c), s = await guestShare(c, b), db = c.env.DB;
+  const code = await db.prepare('SELECT code_hash, expires_at, tries FROM share_codes WHERE share_id=?').bind(s.id).first<any>();
+  if (!code || code.expires_at <= now()) fail(400, 'The code has expired — ask for a new one');
+  if (code.tries >= SHARE_CODE_TRIES) fail(400, 'Too many wrong codes — ask for a new one');
+  await db.prepare('UPDATE share_codes SET tries = tries + 1 WHERE share_id=?').bind(s.id).run();
+  if (typeof b.code !== 'string' || !/^\d{6}$/.test(b.code) || (await sha256Hex(`${s.id}|${b.code}`)) !== code.code_hash) {
+    await guestAudit(c, s.ws_id, 'share.badcode', s.id);
+    fail(400, code.tries + 1 >= SHARE_CODE_TRIES ? 'Wrong code. Ask for a new one' : 'Wrong code');
+  }
+  const session = randomId(32);
+  await db.batch([
+    db.prepare('DELETE FROM share_codes WHERE share_id=?').bind(s.id),
+    db.prepare('INSERT INTO share_sessions (token_hash,share_id,ip,expires_at) VALUES (?,?,?,?)').bind(await sha256Hex(session), s.id, c.ip, now() + SHARE_SESSION_MS),
+  ]);
+  // The server's layer comes off here; what is returned still needs the secret from the link, which never left the browser.
+  const inner = await openAsServer(JSON.parse(c.env.SERVER_SIGNING_JWK), s.id, s.escrow);
+  const items = await db.prepare('SELECT node_id, head FROM share_items WHERE share_id=?').bind(s.id).all<any>();
+  const fields = await db.prepare(`SELECT node_id, field_id FROM share_secrets WHERE share_id=? AND ct<>''`).bind(s.id).all<any>();
+  await guestAudit(c, s.ws_id, 'share.open', s.id);
+  return { session, inner, items: items.results, fields: fields.results, expiresAt: s.expires_at, sessionMs: SHARE_SESSION_MS };
+});
+
+/** One secret field per request: this is what the view counter counts, and a guest has no other way to the value. */
+route('POST', '/api/share/reveal', false, async (c) => {
+  const b = json(c), db = c.env.DB;
+  if (!isId(b.session) || !isId(b.node) || !isId(b.field)) fail(400, 'Bad request');
+  const th = await sha256Hex(b.session);
+  const s = await db.prepare(
+    `SELECT x.share_id, s.ws_id FROM share_sessions x JOIN shares s ON s.id = x.share_id
+     WHERE x.token_hash=?1 AND x.expires_at > ?2 AND s.ended_at IS NULL AND s.expires_at > ?2`).bind(th, now()).first<any>();
+  if (!s) fail(401, 'The session has ended — open the link again');
+  const row = await db.prepare(`SELECT ct FROM share_secrets WHERE share_id=? AND node_id=? AND field_id=? AND ct<>''`).bind(s.share_id, b.node, b.field).first<any>();
+  if (!row) fail(404, 'Not found');
+  await db.batch([
+    db.prepare('UPDATE share_secrets SET views = views + 1, last_view=?, last_ip=? WHERE share_id=? AND node_id=? AND field_id=?').bind(now(), c.ip, s.share_id, b.node, b.field),
+    db.prepare('UPDATE share_sessions SET expires_at=? WHERE token_hash=?').bind(now() + SHARE_SESSION_MS, th),
+  ]);
+  await guestAudit(c, s.ws_id, 'share.reveal', `${s.share_id}:${b.node}`);
+  return { ct: row.ct };
+});
+
+// ---------- secure tunnel: the member's side ----------
+const TUNNEL_MAX_ACTIVE = 100;
+const tunnelLink = (env: Env, id: string, secret: string, open = false) => `${env.APP_ORIGIN}/#/t/${id}.${secret}${open ? '/open' : ''}`;
+
+/** Ending a tunnel deletes everything that was sent into it; the row stays, with its counters, until dismissed. */
+function endTunnelStmts(db: D1Database, id: string, reason: 'revoked' | 'expired'): D1PreparedStatement[] {
+  return [
+    db.prepare(`UPDATE tunnels SET ended_at=?, end_reason=?, link_sealed='' WHERE id=? AND ended_at IS NULL`).bind(now(), reason, id),
+    db.prepare('DELETE FROM tunnel_chunks WHERE drop_id IN (SELECT id FROM tunnel_drops WHERE tunnel_id=?)').bind(id),
+    db.prepare('DELETE FROM tunnel_drops WHERE tunnel_id=?').bind(id),
+    db.prepare('DELETE FROM tunnel_codes WHERE tunnel_id=?').bind(id),
+    db.prepare('DELETE FROM tunnel_sessions WHERE tunnel_id=?').bind(id),
+  ];
+}
+async function expireTunnels(db: D1Database) {
+  const due = await db.prepare('SELECT id FROM tunnels WHERE ended_at IS NULL AND expires_at <= ? LIMIT 50').bind(now()).all<any>();
+  if (due.results.length) await db.batch(due.results.flatMap((r) => endTunnelStmts(db, r.id, 'expired')));
+}
+/** A delivery that was started and never finished (a closed tab) is removed after an hour. */
+async function sweepTunnels(db: D1Database) {
+  const old = now() - 3600_000;
+  await db.batch([
+    db.prepare('DELETE FROM tunnel_chunks WHERE drop_id IN (SELECT id FROM tunnel_drops WHERE complete=0 AND created_at < ?)').bind(old),
+    db.prepare('DELETE FROM tunnel_drops WHERE complete=0 AND created_at < ?').bind(old),
+    db.prepare('DELETE FROM tunnel_sessions WHERE expires_at < ?').bind(now()),
+    db.prepare('DELETE FROM tunnel_codes WHERE expires_at < ?').bind(now()),
+  ]);
+}
+
+/** A member sees the tunnels they opened; an admin sees the workspace's. What was sent is not here: it is read with a code. */
+route('GET', '/api/tunnels', true, async (c) => {
+  const db = c.env.DB;
+  await expireTunnels(db);
+  const all = ROLE_RANK[c.me!.role] >= ROLE_RANK.admin ? 1 : 0;
+  const r = await db.prepare(
+    `SELECT t.id, t.email, t.label, t.link_sealed, t.created_by, t.created_at, t.expires_at, t.ended_at, t.end_reason, t.drops_total, t.opens, t.last_open,
+       (SELECT COUNT(*) FROM tunnel_drops d WHERE d.tunnel_id = t.id AND d.complete = 1) drops,
+       (SELECT COALESCE(SUM(d.size), 0) FROM tunnel_drops d WHERE d.tunnel_id = t.id AND d.complete = 1) bytes,
+       (SELECT MAX(d.created_at) FROM tunnel_drops d WHERE d.tunnel_id = t.id AND d.complete = 1) last_drop
+     FROM tunnels t WHERE t.ws_id = ?1 AND (?2 = 1 OR t.created_by = ?3) ORDER BY t.created_at DESC LIMIT 300`).bind(ws(c), all, c.me!.userId).all<any>();
+  return { enabled: sharingReady(c.env), tunnels: r.results };
+});
+
+route('POST', '/api/tunnels', true, async (c) => {
+  if (!sharingReady(c.env)) fail(400, 'Email is not set up on this server, so tunnels are off');
+  const b = json(c), db = c.env.DB;
+  const label = typeof b.label === 'string' ? oneLine(b.label).trim() : '';
+  if (!isId(b.id) || !emailOk(b.email) || label.length > TUNNEL_LABEL_MAX) fail(400, 'Bad tunnel');
+  if (b.clientEmail != null && b.clientEmail !== '' && !emailOk(b.clientEmail)) fail(400, 'Bad client address');
+  const ttl = SHARE_TTLS[String(b.ttl)];
+  if (!ttl) fail(400, 'Choose how long the tunnel stays open');
+  if (!isSecret(b.secret) || !isB64(b.linkSealed, 600) || !b.linkSealed) fail(400, 'Bad tunnel key');
+  const active = await db.prepare('SELECT COUNT(*) n FROM tunnels WHERE ws_id=? AND ended_at IS NULL').bind(ws(c)).first<any>();
+  if (active.n >= TUNNEL_MAX_ACTIVE) fail(409, 'Too many open tunnels in this workspace');
+  const t = now(), email = b.email.toLowerCase(), me = c.me!;
+  try {
+    await db.prepare(`INSERT INTO tunnels (id,ws_id,email,label,auth_hash,link_sealed,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+      .bind(b.id, ws(c), email, label, await sha256Hex(await shareAuthToken(b.secret)), b.linkSealed, me.userId, t, t + ttl).run();
+  } catch (e) { console.error(e); fail(409, 'Could not open the tunnel — try again'); }
+  const until = new Date(t + ttl).toUTCString(), about = label ? ` (“${escHtml(label)}”)` : '';
+  // The address that will read gets the link, so it can open what arrives; the sender's copy goes out only if asked.
+  const mailError = await sendMail(c.env, email, `A secure tunnel to ${email} is open`,
+    `<p>${escHtml(me.name)} opened a secure tunnel${about}. What is sent into it can be read only from this address.</p>${mailButton(tunnelLink(c.env, b.id, b.secret, true), 'Open what was sent')}`
+    + `<p>The link to give to the person who will send: <a href="${tunnelLink(c.env, b.id, b.secret)}">${tunnelLink(c.env, b.id, b.secret)}</a></p>`
+    + mailNote(`Reading asks for a 6-digit code, sent to this address each time. The tunnel closes on ${until} and what it holds is deleted then.`));
+  let clientMailError: string | null = null;
+  if (b.clientEmail) {
+    clientMailError = await sendMail(c.env, b.clientEmail, `${me.name} asks you to send access details securely`,
+      `<p>${escHtml(me.name)} asks you to send passwords, access details or files${about} through a secure tunnel. Only ${escHtml(email)} can read what you send.</p>${mailButton(tunnelLink(c.env, b.id, b.secret), 'Open the tunnel')}`
+      + mailNote(`Everything is encrypted in your browser before it leaves your device. The tunnel is open until ${until}.`));
+  }
+  await audit(c, 'tunnel.create', `${b.id}:${email}`);
+  return { ok: true, expiresAt: t + ttl, mailError, clientMailError };
+});
+
+async function tunnelOfMine(c: Ctx, id: string) {
+  const t = await c.env.DB.prepare('SELECT id, created_by, ended_at, email FROM tunnels WHERE id=? AND ws_id=?').bind(id, ws(c)).first<any>();
+  if (!t) fail(404, 'Not found');
+  if (t.created_by !== c.me!.userId) need(c, 'admin');
+  return t;
+}
+route('POST', '/api/tunnels/:id/revoke', true, async (c, p) => {
+  const t = await tunnelOfMine(c, p.id);
+  if (!t.ended_at) await c.env.DB.batch(endTunnelStmts(c.env.DB, p.id, 'revoked'));
+  await audit(c, 'tunnel.revoke', `${p.id}:${t.email}`);
+  return { ok: true };
+});
+route('POST', '/api/tunnels/:id/forget', true, async (c, p) => {
+  const t = await tunnelOfMine(c, p.id);
+  if (!t.ended_at) fail(400, 'Close the tunnel first');
+  await c.env.DB.prepare('DELETE FROM tunnels WHERE id=?').bind(p.id).run();
+  await audit(c, 'tunnel.forget', p.id);
+  return { ok: true };
+});
+
+// ---------- secure tunnel: the link's side (no key file, no account) ----------
+async function guestTunnel(c: Ctx, b: any) {
+  if (!isId(b.id) || typeof b.auth !== 'string' || !/^[0-9a-f]{64}$/.test(b.auth)) fail(404, 'This link is not valid any more');
+  const t = await c.env.DB.prepare(
+    `SELECT t.id, t.ws_id, t.email, t.label, t.auth_hash, t.expires_at, t.ended_at, w.name ws_name, u.name by_name
+     FROM tunnels t JOIN workspaces w ON w.id = t.ws_id LEFT JOIN users u ON u.id = t.created_by WHERE t.id = ?`).bind(b.id).first<any>();
+  if (!t || t.ended_at || t.expires_at <= now() || t.auth_hash !== (await sha256Hex(b.auth))) fail(404, 'This link is not valid any more');
+  return t;
+}
+const tunnelUsed = (db: D1Database, id: string) =>
+  db.prepare('SELECT COUNT(*) n, COALESCE(SUM(size), 0) bytes FROM tunnel_drops WHERE tunnel_id=?').bind(id).first<any>();
+
+/** The address is given in full on purpose: the sender has to see who will read before typing anything. */
+route('POST', '/api/tunnel/info', false, async (c) => {
+  const t = await guestTunnel(c, json(c));
+  const used = await tunnelUsed(c.env.DB, t.id);
+  return {
+    email: t.email, label: t.label, workspace: t.ws_name, by: t.by_name ?? '', expiresAt: t.expires_at,
+    serverKey: (await serverKey(c.env)).pub, full: used.n >= TUNNEL_MAX_DROPS || used.bytes >= TUNNEL_TOTAL_MAX,
+  };
+});
+
+/** A finished delivery is counted and the reading address is told that something arrived (never what). */
+async function dropArrived(c: Ctx, t: any, dropId: string) {
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE tunnel_drops SET complete=1 WHERE id=?').bind(dropId),
+    c.env.DB.prepare('UPDATE tunnels SET drops_total = drops_total + 1 WHERE id=?').bind(t.id),
+  ]);
+  await guestAudit(c, t.ws_id, 'tunnel.drop', t.id);
+  await sendMail(c.env, t.email, `Something arrived in your secure tunnel`,
+    `<p>New data was sent into the tunnel${t.label ? ` “${escHtml(t.label)}”` : ''} opened by ${escHtml(t.by_name ?? 'a Vault member')}.</p>`
+    + `<p>Open it with the link from the email “A secure tunnel to ${escHtml(t.email)} is open”, or copy that link in Vault under Secure tunnels.</p>`
+    + mailNote(`It stays readable until ${new Date(t.expires_at).toUTCString()}.`));
+}
+
+route('POST', '/api/tunnel/drop', false, async (c) => {
+  const b = json(c), t = await guestTunnel(c, b), db = c.env.DB;
+  const files: unknown[] = Array.isArray(b.files) ? b.files : [];
+  const maxPieces = Math.ceil(TUNNEL_FILE_MAX / TUNNEL_CHUNK);
+  if (!isId(b.drop) || !isB64(b.escrow, 2000) || !b.escrow || !isB64(b.head, 200_000) || !b.head) fail(400, 'Bad delivery');
+  if (files.length > TUNNEL_MAX_FILES || files.some((n) => !Number.isInteger(n) || (n as number) < 1 || (n as number) > maxPieces)) fail(400, 'Too many or too large files');
+  if (!Number.isInteger(b.size) || b.size < 0 || b.size > TUNNEL_DROP_MAX || (files.length === 0 && b.size !== 0)) fail(400, 'Too large');
+  const used = await tunnelUsed(db, t.id);
+  if (used.n >= TUNNEL_MAX_DROPS || used.bytes + b.size > TUNNEL_TOTAL_MAX) fail(409, 'This tunnel is full — ask for a new one');
+  try {
+    await db.prepare('INSERT INTO tunnel_drops (id,tunnel_id,created_at,ip,escrow,head,files,size,complete) VALUES (?,?,?,?,?,?,?,?,0)')
+      .bind(b.drop, t.id, now(), c.ip, b.escrow, b.head, JSON.stringify(files), b.size).run();
+  } catch (e) { console.error(e); fail(409, 'Could not start the delivery — try again'); }
+  if (!files.length) await dropArrived(c, t, b.drop);
+  return { ok: true, complete: !files.length };
+});
+
+const openDrop = (db: D1Database, tunnelId: string, dropId: unknown) => isId(dropId)
+  ? db.prepare('SELECT id, files FROM tunnel_drops WHERE id=? AND tunnel_id=? AND complete=0').bind(dropId, tunnelId).first<any>() : null;
+
+route('POST', '/api/tunnel/chunk', false, async (c) => {
+  const b = json(c), t = await guestTunnel(c, b), db = c.env.DB;
+  const d = await openDrop(db, t.id, b.drop);
+  if (!d) fail(404, 'The delivery was not found — start again');
+  const pieces: number[] = JSON.parse(d.files);
+  if (!Number.isInteger(b.file) || !Number.isInteger(b.seq) || b.file < 0 || b.file >= pieces.length || b.seq < 0 || b.seq >= pieces[b.file]) fail(400, 'Bad piece');
+  // 12 bytes of nonce and 16 of tag on top of a piece, in base64
+  if (!isB64(b.ct, Math.ceil((TUNNEL_CHUNK + 28) / 3) * 4) || !b.ct) fail(400, 'Bad piece');
+  await db.prepare('INSERT OR REPLACE INTO tunnel_chunks (drop_id,file_no,seq,ct) VALUES (?,?,?,?)').bind(d.id, b.file, b.seq, b.ct).run();
+  return { ok: true };
+});
+
+route('POST', '/api/tunnel/done', false, async (c) => {
+  const b = json(c), t = await guestTunnel(c, b), db = c.env.DB;
+  const d = await openDrop(db, t.id, b.drop);
+  if (!d) fail(404, 'The delivery was not found — start again');
+  const want = (JSON.parse(d.files) as number[]).reduce((a, n) => a + n, 0);
+  const have = await db.prepare('SELECT COUNT(*) n FROM tunnel_chunks WHERE drop_id=?').bind(d.id).first<any>();
+  if (have.n !== want) fail(409, 'Some of the files did not arrive — send again');
+  await dropArrived(c, t, d.id);
+  return { ok: true };
+});
+
+route('POST', '/api/tunnel/code', false, async (c) => {
+  const t = await guestTunnel(c, json(c)), db = c.env.DB, at = now();
+  const last = await db.prepare('SELECT sent_at FROM tunnel_codes WHERE tunnel_id=?').bind(t.id).first<any>();
+  if (last && at - last.sent_at < SHARE_CODE_RESEND_MS) fail(429, 'A code was sent a moment ago — wait before asking for another', Math.ceil((SHARE_CODE_RESEND_MS - (at - last.sent_at)) / 1000) + 15);
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+  await db.prepare('INSERT OR REPLACE INTO tunnel_codes (tunnel_id,code_hash,sent_at,expires_at,tries) VALUES (?,?,?,?,0)')
+    .bind(t.id, await sha256Hex(`${t.id}|${code}`), at, at + SHARE_CODE_TTL_MS).run();
+  if (c.env.OTP_ECHO === '1') return { ok: true, echo: code };
+  const err = await sendMail(c.env, t.email, `${code} is your Vault code`,
+    `<p>Your code to read what was sent into your secure tunnel:</p><p style="font-size:28px;font-weight:600;letter-spacing:4px;font-family:ui-monospace,monospace">${code}</p>`
+    + mailNote('It works once, for 10 minutes. If you did not ask for it, somebody else has the tunnel link and tried to read: nothing was shown to them.'));
+  if (err) { await db.prepare('DELETE FROM tunnel_codes WHERE tunnel_id=?').bind(t.id).run(); fail(502, 'The code could not be sent — try again in a minute'); }
+  return { ok: true };
+});
+
+route('POST', '/api/tunnel/verify', false, async (c) => {
+  const b = json(c), t = await guestTunnel(c, b), db = c.env.DB;
+  const code = await db.prepare('SELECT code_hash, expires_at, tries FROM tunnel_codes WHERE tunnel_id=?').bind(t.id).first<any>();
+  if (!code || code.expires_at <= now()) fail(400, 'The code has expired — ask for a new one');
+  if (code.tries >= SHARE_CODE_TRIES) fail(400, 'Too many wrong codes — ask for a new one');
+  await db.prepare('UPDATE tunnel_codes SET tries = tries + 1 WHERE tunnel_id=?').bind(t.id).run();
+  if (typeof b.code !== 'string' || !/^\d{6}$/.test(b.code) || (await sha256Hex(`${t.id}|${b.code}`)) !== code.code_hash) {
+    await guestAudit(c, t.ws_id, 'tunnel.badcode', t.id);
+    fail(400, code.tries + 1 >= SHARE_CODE_TRIES ? 'Wrong code. Ask for a new one' : 'Wrong code');
+  }
+  const session = randomId(32);
+  await db.batch([
+    db.prepare('DELETE FROM tunnel_codes WHERE tunnel_id=?').bind(t.id),
+    db.prepare('INSERT INTO tunnel_sessions (token_hash,tunnel_id,ip,expires_at) VALUES (?,?,?,?)').bind(await sha256Hex(session), t.id, c.ip, now() + SHARE_SESSION_MS),
+    db.prepare('UPDATE tunnels SET opens = opens + 1, last_open=? WHERE id=?').bind(now(), t.id),
+  ]);
+  // The server's layer of every delivery's key comes off here; each still needs the secret from the link.
+  const rows = await db.prepare('SELECT id, created_at, escrow, head, files, size FROM tunnel_drops WHERE tunnel_id=? AND complete=1 ORDER BY created_at DESC').bind(t.id).all<any>();
+  const priv = JSON.parse(c.env.SERVER_SIGNING_JWK), drops = [];
+  for (const d of rows.results) drops.push({ id: d.id, at: d.created_at, inner: await openAsServer(priv, d.id, d.escrow), head: d.head, files: JSON.parse(d.files), size: d.size });
+  await guestAudit(c, t.ws_id, 'tunnel.open', t.id);
+  return { session, drops, expiresAt: t.expires_at, sessionMs: SHARE_SESSION_MS };
+});
+
+/** One piece of one file, for a reader with a session. */
+route('POST', '/api/tunnel/file', false, async (c) => {
+  const b = json(c), db = c.env.DB;
+  if (!isId(b.session) || !isId(b.drop) || !Number.isInteger(b.file) || !Number.isInteger(b.seq)) fail(400, 'Bad request');
+  const th = await sha256Hex(b.session);
+  const s = await db.prepare(
+    `SELECT x.tunnel_id FROM tunnel_sessions x JOIN tunnels t ON t.id = x.tunnel_id
+     WHERE x.token_hash=?1 AND x.expires_at > ?2 AND t.ended_at IS NULL AND t.expires_at > ?2`).bind(th, now()).first<any>();
+  if (!s) fail(401, 'The session has ended — open the link again');
+  const row = await db.prepare(
+    `SELECT ch.ct FROM tunnel_chunks ch JOIN tunnel_drops d ON d.id = ch.drop_id
+     WHERE d.id=? AND d.tunnel_id=? AND d.complete=1 AND ch.file_no=? AND ch.seq=?`).bind(b.drop, s.tunnel_id, b.file, b.seq).first<any>();
+  if (!row) fail(404, 'Not found');
+  await db.prepare('UPDATE tunnel_sessions SET expires_at=? WHERE token_hash=?').bind(now() + SHARE_SESSION_MS, th).run();
+  return { ct: row.ct };
+});
+
 // ---------- limits ----------
 const MAX_BODY = 8_000_000;
 const MAX_OPEN_REQUESTS = 50;
 const GENERAL_WINDOW_S = 10;   // must match RL_GENERAL.simple.period in wrangler.jsonc
 const SENSITIVE_WINDOW_S = 60; // must match RL_SENSITIVE.simple.period
 const MAX_NODES_PER_WORKSPACE = 20_000;
-const SENSITIVE = new Set(['/api/workspaces', '/api/invite/check', '/api/invite/redeem']);
+const SENSITIVE = new Set(['/api/workspaces', '/api/invite/check', '/api/invite/redeem', '/api/share/info', '/api/share/code', '/api/share/verify',
+  '/api/tunnel/info', '/api/tunnel/code', '/api/tunnel/verify', '/api/tunnel/drop']);
 
 /** Reads the body with a hard cap, so an oversized upload is dropped without being buffered. */
 async function readBody(req: Request): Promise<string> {
@@ -669,5 +1177,13 @@ export default {
       return harden(res);
     }
     return harden(new Response('unreachable', { status: 500 }));
+  },
+  /** Hourly (see "triggers" in wrangler.jsonc): shares and tunnels past their time are ended even if nobody opens Vault. */
+  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+    await expireShares(env.DB);
+    await env.DB.prepare('DELETE FROM share_sessions WHERE expires_at < ?').bind(now()).run();
+    await env.DB.prepare('DELETE FROM share_codes WHERE expires_at < ?').bind(now()).run();
+    await expireTunnels(env.DB);
+    await sweepTunnels(env.DB);
   },
 };
