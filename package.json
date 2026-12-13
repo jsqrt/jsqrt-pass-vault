@@ -34,7 +34,7 @@
     "playwright-core": "^1.65.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "wrangler": "^4.170.0"
   },
   "overrides": {
