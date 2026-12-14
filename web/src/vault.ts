@@ -47,7 +47,7 @@ export interface Tunnel {
   /** Deliveries waiting to be read, their size, and when the last one came; `dropsTotal` also counts deleted ones. */
   drops: number; bytes: number; lastDrop: number | null; dropsTotal: number; opens: number; lastOpen: number | null;
   /** The link to hand to the sender, when this device can still open it. */
-  link?: string;
+  link?: string; secret?: string;
 }
 export const SHARE_MAX_ENTRIES = 500;
 
@@ -297,7 +297,7 @@ export class Vault {
         endReason: x.end_reason ?? null, drops: x.drops, bytes: x.bytes, lastDrop: x.last_drop ?? null, dropsTotal: x.drops_total, opens: x.opens, lastOpen: x.last_open ?? null,
       };
       // Sealed with the directory key of the day; after that key is rotated the link has to come from the email.
-      if (x.link_sealed) try { t.link = this.tunnelUrl(x.id, (await open(this.dirKey(), `tunnel:${x.id}`, x.link_sealed)).secret); } catch { /* no link on this device */ }
+      if (x.link_sealed) try { t.secret = (await open(this.dirKey(), `tunnel:${x.id}`, x.link_sealed)).secret; t.link = this.tunnelUrl(x.id, t.secret!); } catch { /* no link on this device */ }
       out.push(t);
     }
     return out;

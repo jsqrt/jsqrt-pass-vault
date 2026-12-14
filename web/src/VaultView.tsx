@@ -50,6 +50,14 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFil
     return o;
   });
   const setOpen = (o: Record<string, boolean>) => { setOpenState(o); setWsPrefs(v.workspace.id, { open: Object.keys(o).filter((id) => o[id]) }); };
+  /** Closing a folder closes everything inside it too, so it opens tidy next time; opening shows one level. */
+  const toggle = (id: string) => {
+    if (!open[id]) return setOpen({ ...open, [id]: true });
+    const o = { ...open, [id]: false };
+    const close = (pid: string) => { for (const c of v.children(pid)) { o[c.id] = false; close(c.id); } };
+    close(id);
+    setOpen(o);
+  };
   const others = knownKeys().filter((k) => k.keyId !== v.me.keyId);
   useEffect(() => { preloadHandles(others.map((k) => k.keyId)); }, []);
   const [q, setQ] = useState('');
@@ -81,9 +89,10 @@ export function Sidebar({ v, route, refresh, onHide, onLock, onSwitch, onOpenFil
         // A link, not a button: links are draggable in every browser.
         <a key={f.id} href={`#/f/${f.id}`} class={`tree-row${cur === f.id && !curEntry ? ' on' : ''}${can ? '' : ' locked'}${drop === f.id ? ' drop' : ''}`} style={{ paddingLeft: `${6 + depth * 14}px` }}
           draggable={v.isAdmin} onDragStart={(e) => startDrag(e, `folder:${f.id}`)} {...(can ? dz(f.id) : {})}
-          onClick={() => { if (kids) setOpen({ ...open, [f.id]: true }); }}>
+          onClick={() => { if (!kids) return; if (cur === f.id && !curEntry) toggle(f.id); else setOpen({ ...open, [f.id]: true }); }}>
           <span class={`chev${open[f.id] ? ' open' : ''}`} style={{ visibility: kids ? 'visible' : 'hidden' }}
-            onClick={(e) => { e.preventDefault(); e.stopPropagation(); setOpen({ ...open, [f.id]: !open[f.id] }); }}><Icon n="chev" s={12} w={2.4} /></span>
+            role="button" aria-label={`${open[f.id] ? 'Collapse' : 'Expand'} ${f.name}`} aria-expanded={!!open[f.id]}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggle(f.id); }}><Icon n="chev" s={12} w={2.4} /></span>
           <span class="name">{f.name}</span>
           {!can && <Icon n="lock" s={13} w={2} />}
         </a>,

@@ -340,6 +340,31 @@ const payrollEarly = await gv.createFolder('Old payroll', finance); await gv.loa
   const handed = await post('/api/tunnel/verify', { id: l.id, auth: l.auth, code: (await T.requestCode(l)).echo });
   await rejects(P.openWithSecret(P.b64url(crypto.getRandomValues(new Uint8Array(32))), handed.drops[0].id, handed.drops[0].inner), 'what the server hands over after a code still needs the secret from the link');
 
+  // what was received is placed into a template's fields and saved as an entry
+  {
+    const M = await import('../web/src/mapping');
+    const tpls = [...gv.templates.values()].sort((x, y) => (y.name === 'Web login' ? 1 : 0) - (x.name === 'Web login' ? 1 : 0));
+    const byName = (n: string) => tpls.find((t) => t.name === n)!;
+    const fid = (t: any, label: string) => t.versions[t.versions.length - 1].fields.find((f: any) => f.label === label).id;
+    const pairs = M.parsePairs(textDrop.head.text);
+    const web = byName('Web login'), m = M.autoMap(web.versions[web.versions.length - 1].fields, pairs);
+    ok(pairs.length === 2 && m.values[fid(web, 'Username')] === 'admin' && m.values[fid(web, 'Password')] === 'tunnel-pass-1' && m.used === 2,
+      'a login and a password from the client land in the Username and Password fields');
+    const ftp = M.parsePairs('FTP host: ftp.site.com\nProtocol: sftp\nPort = 2222\nUser: deploy\nPassword: p:w=1\nhttps://site.com/admin\nCall me before you start'), ft = byName('FTP access');
+    const fm = M.autoMap(ft.versions[ft.versions.length - 1].fields, ftp);
+    ok(M.bestTemplate(tpls, ftp) === ft && fm.values[fid(ft, 'Host')] === 'ftp.site.com' && fm.values[fid(ft, 'Port')] === '2222' && fm.values[fid(ft, 'Login')] === 'deploy' && fm.values[fid(ft, 'Password')] === 'p:w=1',
+      'host, port, user and password choose the FTP template; a password with ":" and "=" stays whole');
+    ok(fm.values[fid(ft, 'Notes')] === 'https://site.com/admin\nCall me before you start' && fm.unused.length === 0, 'lines that fit no field go to the notes, as written');
+    const api = byName('API key'), am = M.autoMap(api.versions[api.versions.length - 1].fields, M.parsePairs('Stripe API key: sk_live_1\nполе: значення'));
+    ok(am.values[fid(api, 'Key')] === 'sk_live_1' && am.values[fid(api, 'Notes')] === 'поле: значення', 'a key is recognised inside a longer label');
+    const before = gv.entries.size;
+    const newId = await gv.saveEntry({ id: '', folderId: finance, title: 'Hosting access', templateId: web.id, templateVersion: web.versions[web.versions.length - 1].v, values: m.values,
+      status: { state: 'ok', by: gv.me.userId, at: Date.now() }, order: 0 }, []);
+    await gv.load();
+    ok(gv.entries.size === before + 1 && gv.entries.get(newId)!.values[fid(web, 'Password')] === 'tunnel-pass-1' && gv.entries.get(newId)!.folderId === finance, 'the mapped delivery is saved as an ordinary entry in the chosen folder');
+    await gv.deleteEntry(gv.entries.get(newId)!); await gv.load();
+  }
+
   // a delivery that was started and not finished is not shown; pieces outside what was declared are refused
   const half = C.randomId(16), hk = await C.importScopeKey(half, 1, crypto.getRandomValues(new Uint8Array(32)));
   await post('/api/tunnel/drop', { id: l.id, auth: l.auth, drop: half, files: [2], size: 10, head: await C.seal(hk, 'head', { text: '', files: [] }), escrow: await P.sealToServer(info.serverKey, half, await P.sealWithSecret(l.secret, half, hk.raw)) });

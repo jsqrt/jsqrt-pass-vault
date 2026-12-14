@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { Icon, Modal, toast, when, ago, errMsg } from './ui';
 import type { Vault, Tunnel, ShareTtl } from './vault';
 import { TUNNEL_LABEL_MAX } from '../../shared/proto';
+import { TunnelReader } from './TunnelReader';
 
 const TTLS: [ShareTtl, string][] = [['1h', '1 hour'], ['1d', '1 day'], ['7d', '7 days'], ['30d', '30 days']];
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -74,15 +75,17 @@ function NewTunnel({ v, onClose, onMade }: { v: Vault; onClose: () => void; onMa
 }
 
 /** The member's list of tunnels: what is open, whether anything arrived, the link to hand out, and the way to close. */
-export function Tunnels({ v }: { v: Vault }) {
+export function Tunnels({ v, refresh }: { v: Vault; refresh: () => Promise<void> }) {
   const [list, setList] = useState<Tunnel[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [reading, setReading] = useState<Tunnel | null>(null);
   const load = async () => { try { setList(await v.loadTunnels()); } catch (e) { toast(errMsg(e), true); setList((l) => l ?? []); } };
   useEffect(() => { load(); }, [v]);
   const run = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); try { await fn(); await load(); toast(ok); } catch (e) { toast(errMsg(e), true); } finally { setBusy(false); } };
   const now = Date.now();
 
+  if (reading) return <TunnelReader v={v} t={reading} refresh={refresh} onBack={() => { setReading(null); load(); }} />;
   return (
     <main class="main">
       <div class="row wrap gap12">
@@ -91,7 +94,7 @@ export function Tunnels({ v }: { v: Vault }) {
       </div>
       <p class="muted" style={{ margin: 0, lineHeight: 1.6 }}>
         Ask someone outside the workspace for passwords, access details or files. They open a link, type or attach, and it arrives encrypted for one email address.
-        Nothing they send travels by email or chat. <a href="#/how" target="_blank" rel="noopener">How it works</a>
+        Nothing they send travels by email or chat; what arrives can be read here and saved into a folder as an entry. <a href="#/how" target="_blank" rel="noopener">How it works</a>
       </p>
       {list !== null && !v.sharing && <div class="banner warn"><Icon n="warn" s={16} w={2} /><span class="grow">Email is not set up on this server, so the reading codes cannot be delivered and tunnels are off.</span></div>}
       {list === null ? <span class="spinner" /> : list.length === 0 ? (
@@ -114,7 +117,7 @@ export function Tunnels({ v }: { v: Vault }) {
                   </span>
                 </span>
                 {live && t.link && <button class="btn sm ghost" onClick={() => copyLink(t.link!)}><Icon n="copy" s={14} />Copy link</button>}
-                {live && t.link && <a class="btn sm ghost" href={`${t.link}/open`} target="_blank" rel="noopener">Read</a>}
+                {live && t.secret && <button class="btn sm ghost" onClick={() => setReading(t)}>Read and save</button>}
                 {live ? <button class="btn sm ghost" disabled={busy} onClick={() => confirm(`Close the tunnel to ${t.email} now? Everything sent into it is deleted.`) && run(() => v.revokeTunnel(t.id), 'Tunnel closed')}>Close</button>
                   : <button class="btn sm ghost" disabled={busy} onClick={() => run(() => v.forgetTunnel(t.id), 'Removed from the list')}>Dismiss</button>}
               </div>

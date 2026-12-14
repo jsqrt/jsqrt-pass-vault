@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { ApiError } from './api';
-import { Icon, copyText, toast, when, errMsg } from './ui';
+import { Icon, when, errMsg } from './ui';
+import { DropView, fileSize as size } from './TunnelDrops';
 import { Logo, Foot } from './screens';
-import { tunnelLink, tunnelInfo, sendDrop, dropProblem, requestCode, readTunnel, readFile, type TunnelLink, type TunnelInfo, type Outgoing, type Drop } from './tunnel';
+import { tunnelLink, tunnelInfo, sendDrop, dropProblem, requestCode, readTunnel, type TunnelLink, type TunnelInfo, type Outgoing, type Drop } from './tunnel';
 import { TUNNEL_MAX_FILES, TUNNEL_FILE_MAX } from '../../shared/proto';
-
-const size = (n: number) => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 
 // ---------- the example that types itself where the text goes ----------
 /** «…» marks a secret: those characters keep changing while the example is on screen. */
@@ -82,8 +81,6 @@ export function TunnelPage({ id, secret, read }: { id: string; secret: string; r
   const [code, setCode] = useState('');
   const [echo, setEcho] = useState('');
   const [drops, setDrops] = useState<Drop[]>([]);
-  const [shown, setShown] = useState<Record<string, boolean>>({});
-  const [loading, setLoading] = useState('');
   const session = useRef<{ token: string; ms: number } | null>(null);
 
   useEffect(() => {
@@ -136,22 +133,6 @@ export function TunnelPage({ id, secret, read }: { id: string; secret: string; r
     session.current = { token: r.session, ms: r.sessionMs };
     setDrops(r.drops); setStage('open');
   });
-  const download = async (d: Drop, i: number) => {
-    const f = d.head.files[i], k = `${d.id}:${i}`;
-    setLoading(k);
-    try {
-      const bytes = await readFile(session.current!.token, d, i);
-      // The type the sender's browser claimed is not used: the file is only ever saved, never shown.
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
-      a.download = f.name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 180) || 'file';
-      document.body.appendChild(a); a.click();
-      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) setStage('ended'); else toast(errMsg(e), true);
-    } finally { setLoading(''); }
-  };
-
   const email = info?.email ?? '';
   const base = `#/t/${id}.${secret}`;
 
@@ -218,31 +199,7 @@ export function TunnelPage({ id, secret, read }: { id: string; secret: string; r
           <button class="btn ghost sm" onClick={() => location.reload()}><Icon n="lock" s={14} />Lock</button>
         </div>
         {drops.length === 0 && <div class="empty-state"><span>Nothing has been sent yet.</span><a class="small" href={base}>Open the page the sender sees</a></div>}
-        {drops.map((d) => (
-          <section key={d.id} class="col gap8" data-drop={d.id}>
-            <h2 class="sub">Received {when(d.at)}{d.head.files.length ? ` · ${d.head.files.length} ${d.head.files.length === 1 ? 'file' : 'files'}, ${size(d.size)}` : ''}</h2>
-            {d.head.text && (
-              <div class="col gap8">
-                {shown[d.id] ? <div class="tun-out">{d.head.text}</div>
-                  : <button class="tun-out blur" aria-label="Reveal the text" title="Click to reveal" onClick={() => setShown({ ...shown, [d.id]: true })}>{d.head.text.replace(/\S/g, '•').slice(0, 400)}</button>}
-                <div class="row" style={{ justifyContent: 'flex-end' }}>
-                  {shown[d.id] && <button class="btn sm ghost" onClick={() => setShown({ ...shown, [d.id]: false })}><Icon n="eyeoff" s={14} />Hide</button>}
-                  <button class="btn sm ghost" onClick={() => copyText(d.head.text, 'Text')}><Icon n="copy" s={14} />Copy text</button>
-                </div>
-              </div>
-            )}
-            {d.head.files.length > 0 && (
-              <div class="card" style={{ padding: '6px 14px' }}>
-                {d.head.files.map((f, i) => (
-                  <div class="tun-file" key={i} data-file={f.name}>
-                    <Icon n="clip" s={15} /><span class="nm">{f.name}</span><span class="small muted">{size(f.size)}</span>
-                    <button class="btn sm ghost" disabled={!!loading} onClick={() => download(d, i)}>{loading === `${d.id}:${i}` ? <span class="spinner" /> : <Icon n="download" s={14} />}Download</button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        ))}
+        {drops.map((d) => <DropView key={d.id} d={d} session={session.current!.token} onEnded={() => setStage('ended')} />)}
         <p class="small muted" style={{ lineHeight: 1.5, margin: 0 }}>Decrypted in this tab only. The page locks after 5 minutes without activity; opening the link again asks for a new code. Save what you need into your vault: everything here is deleted when the tunnel closes.</p>
       </div><Foot /></div>
     );

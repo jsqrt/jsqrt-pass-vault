@@ -70,7 +70,8 @@ label.lbl .input { color: var(--ink); }
 .side-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 13px; }
 .tree { display: flex; flex-direction: column; gap: 1px; overflow: auto; flex: 1; min-height: 0; padding-bottom: 8px; }
 .tree-row, .erow { text-decoration: none; color: inherit; cursor: pointer; }
-.tree-row { display: flex; align-items: center; gap: 6px; height: 34px; padding-right: 6px; border-radius: 10px; font-size: 13px; text-align: left; width: 100%; }
+/* flex: none: in the column the rows must keep their height and let the tree scroll, not squeeze when there are many */
+.tree-row { display: flex; align-items: center; gap: 6px; flex: none; height: 34px; padding-right: 6px; border-radius: 10px; font-size: 13px; text-align: left; width: 100%; }
 .tree-row:hover { background: #EFEFEF; }
 .tree-row.on { background: #E8E8E8; font-weight: 500; }
 .tree-row.locked { color: var(--mute); }
@@ -82,9 +83,9 @@ label.lbl .input { color: var(--ink); }
 .tree-row.entry { color: var(--ink2); gap: 8px; }
 .ttag { flex: none; min-width: 34px; height: 17px; padding: 0 5px; border-radius: 5px; background: #E9E9E9; color: var(--ink2); font: 600 9.5px/17px var(--mono); letter-spacing: .04em; text-align: center; }
 .tree-row.on .ttag { background: #D9D9D9; }
-.tree-root-drop { min-height: 24px; border-radius: 10px; font-size: 12px; color: var(--mute); display: flex; align-items: center; padding: 0 10px; }
+.tree-root-drop { flex: none; min-height: 24px; border-radius: 10px; font-size: 12px; color: var(--mute); display: flex; align-items: center; padding: 0 10px; }
 .tree-root-drop.drop { background: #E3ECFF; }
-.side-foot { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 1px; }
+.side-foot { flex: none; border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 1px; }
 .navlink { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 10px; text-decoration: none; font-size: 13px; width: 100%; text-align: left; }
 .navlink:hover { background: #EFEFEF; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; background: #F0F0F0; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; flex: none; }
@@ -128,7 +129,9 @@ h2.sub { margin: 0; font-size: 13px; font-weight: 600; }
 .modal h3 { margin: 0; font-size: 17px; font-weight: 600; flex: 1; }
 .drawer { position: fixed; z-index: 30; right: 12px; top: 12px; bottom: 12px; width: 400px; max-width: calc(100% - 24px); background: #fff; border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 12px 40px rgba(0,0,0,.08); display: flex; flex-direction: column; animation: vSlide .28s var(--ease); }
 .drawer-body { overflow: auto; padding: 0 10px 16px; display: flex; flex-direction: column; }
-.toast { position: fixed; z-index: 60; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 18px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 13px; animation: vIn .25s ease; max-width: calc(100% - 32px); }
+/* The entrance keeps the centring transform: with the shared vIn the toast was drawn half its width to the right and jumped back when the animation ended. */
+@keyframes vToast { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.toast { position: fixed; z-index: 60; left: 50%; bottom: 28px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 18px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 13px; animation: vToast .25s ease; max-width: calc(100% - 32px); width: max-content; }
 .toast.err { background: var(--bad-ink); }
 .menu { position: fixed; z-index: 35; min-width: 210px; max-width: calc(100vw - 16px); background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 12px 32px rgba(0,0,0,.1); padding: 6px; display: flex; flex-direction: column; animation: vIn .16s ease; }
 .menu button { height: 36px; padding: 0 12px; border-radius: 9px; text-align: left; font-size: 13px; display: flex; align-items: center; gap: 8px; }
@@ -244,3 +247,11 @@ button.tun-out.blur { filter: blur(6px); user-select: none; max-height: 160px; o
 .tun-row { padding: 10px 0; }
 .tun-row + .tun-row { border-top: 1px solid var(--line); }
 @media (max-width: 560px) { .tun h1 { font-size: 24px; } }
+
+/* saving a delivery as an entry: each field with the line of the client's text that goes into it */
+.imp-top { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.imp-row { display: grid; grid-template-columns: 120px minmax(0, 1fr) 150px; align-items: center; gap: 10px; }
+.imp-row .input { height: 40px; font-size: 13px; }
+.imp-row textarea.input { height: auto; grid-column: 2 / -1; font-family: var(--mono); }
+.imp-row .imp-pick { padding: 0 28px 0 10px; font-size: 12px; color: var(--mute); background-position: calc(100% - 15px) 17px, calc(100% - 10px) 17px; }
+@media (max-width: 560px) { .imp-top { grid-template-columns: 1fr; } .imp-row { grid-template-columns: minmax(0, 1fr) 120px; } .imp-row > span { grid-column: 1 / -1; } .imp-row textarea.input { grid-column: 1 / -1; } }

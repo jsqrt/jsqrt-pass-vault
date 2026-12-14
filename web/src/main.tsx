@@ -181,7 +181,7 @@ function App() {
       {mitm && <div class="main"><MitmAlert e={mitm} /></div>}
       {inner.page === 'members' && vault.isAdmin ? <Members v={vault} refresh={refresh} />
         : inner.page === 'templates' && vault.isAdmin ? <Templates v={vault} refresh={refresh} />
-        : inner.page === 'tunnels' ? <Tunnels v={vault} />
+        : inner.page === 'tunnels' ? <Tunnels v={vault} refresh={refresh} />
         : <VaultMain v={vault} route={inner.page === 'vault' ? inner : { page: 'vault' }} refresh={refresh} />}
       <ToastHost />
     </div>

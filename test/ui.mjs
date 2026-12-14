@@ -382,11 +382,47 @@ await step('the tunnel address reads with a code: text on a click, the file down
   if (process.env.SHOTS) await client.screenshot({ path: join(process.env.SHOTS, 'tunnel-read.png'), fullPage: true });
   current = page;
 });
+await step('the member reads the tunnel inside Vault and saves the delivery as an entry, fields filled from the text', async () => {
+  await hash(page, '#/'); // leaving and coming back is what reads the list again
+  await hash(page, '#/tunnels');
+  await page.locator('[data-tunnel="team@example.org"]').getByRole('button', { name: 'Read and save' }).click();
+  await page.getByRole('button', { name: 'Send a code to this address' }).click();
+  await page.getByLabel('Code').fill(await page.locator('[data-echo]').getAttribute('data-echo'));
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  const drop = page.locator('[data-drop]');
+  await drop.waitFor();
+  ok(!(await page.locator('main').innerText()).includes('tunnel-s3cret'), 'the text stays hidden in Vault too until it is asked for');
+  await drop.getByRole('button', { name: 'Save to vault' }).click();
+  const dlg = page.getByRole('dialog', { name: 'Save to vault' });
+  await onScreen(page, dlg, 'the save dialog');
+  ok((await dlg.getByLabel('Template', { exact: true }).locator('option:checked').innerText()) === 'Web login', 'a login and a password suggest the Web login template');
+  ok((await dlg.getByLabel('Username', { exact: true }).inputValue()) === 'admin' && (await dlg.getByLabel('Password', { exact: true }).inputValue()) === 'tunnel-s3cret', 'Username and Password are filled from the client’s text');
+  ok((await dlg.getByLabel('Title', { exact: true }).inputValue()) === 'Hosting access', 'the title is what was asked for');
+  await dlg.getByLabel('URL from the text').selectOption({ label: 'Login: admin' });
+  ok((await dlg.getByLabel('URL', { exact: true }).inputValue()) === 'admin', '“From the text” puts another line into a field');
+  await dlg.getByLabel('URL', { exact: true }).fill('https://example.org/admin');
+  await dlg.getByLabel('Folder', { exact: true }).selectOption({ label: 'Beta' });
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'tunnel-import.png') });
+  await dlg.getByRole('button', { name: 'Save entry' }).click();
+  // the toast is centred from its first frame: it used to start half its width to the right and jump back
+  const t = page.locator('.toast', { hasText: 'Saved to the vault' });
+  await t.waitFor();
+  const xs = [];
+  for (let i = 0; i < 6; i++) { const b = await t.boundingBox(); if (b) xs.push(Math.round(b.x + b.width / 2)); await page.waitForTimeout(60); }
+  ok(xs.length === 6 && Math.max(...xs) - Math.min(...xs) <= 1, 'a toast appears where it stays: it does not move sideways', xs.join(','));
+  if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'tunnel-reader.png') });
+  await drop.getByRole('link', { name: 'Saved · open entry' }).click();
+  await page.locator('main h1.title', { hasText: 'Hosting access' }).waitFor();
+  await page.locator('main').getByText('https://example.org/admin').waitFor();
+  await page.locator('main').getByRole('button', { name: 'Reveal Password' }).click();
+  await page.locator('main').getByText('tunnel-s3cret').waitFor();
+  await treeRow(page, 'Beta').waitFor();
+});
 await step('the member sees a delivery and a reading counted, closes the tunnel, and the link is dead', async () => {
   await hash(page, '#/'); // leaving and coming back is what reads the list again
   await hash(page, '#/tunnels');
   const row = page.locator('[data-tunnel="team@example.org"]');
-  await row.filter({ hasText: '1 delivery waiting' }).filter({ hasText: 'read 1 time' }).waitFor();
+  await row.filter({ hasText: '1 delivery waiting' }).filter({ hasText: 'read 2 times' }).waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, 'tunnel-list.png') });
   await row.getByRole('button', { name: 'Close' }).click();
   await toast(page, 'Tunnel closed');
@@ -552,6 +588,21 @@ await step('sidebar state survives a reload', async () => {
   await page.getByRole('button', { name: 'Show folders' }).waitFor();
   await page.getByRole('button', { name: 'Show folders' }).click();
   await page.locator('.side').waitFor();
+});
+await step('sidebar: rows keep their height in a short window; closing a folder closes its subfolders', async () => {
+  const vp = page.viewportSize();
+  const chev = (state) => page.locator(`.side .tree-row .chev[aria-expanded="${state}"]`).filter({ visible: true });
+  for (let i = 0; i < 40 && await chev(false).count(); i++) await chev(false).first().click();
+  await page.setViewportSize({ width: vp.width, height: 380 });
+  const m = await page.evaluate(() => { const t = document.querySelector('.side .tree'); return { hs: [...t.querySelectorAll('.tree-row')].map((r) => Math.round(r.getBoundingClientRect().height)), scroll: t.scrollHeight > t.clientHeight }; });
+  await page.setViewportSize(vp);
+  if (!m.scroll) throw new Error('the tree did not overflow, the check proves nothing');
+  ok(m.hs.every((h) => h === 34), 'every row of an overflowing tree is 34px high and the tree scrolls');
+  const all = await chev(true).count();
+  const top = page.locator('.side .tree-row .chev').filter({ visible: true }).first();
+  await top.click(); await top.click();
+  const after = await chev(true).count();
+  ok(after === 1 || all === 1, `reopening a closed folder shows its subfolders closed (${all} open before, ${after} after)`);
 });
 let other;
 /** Picks a workspace in the switcher. This browser keeps no file locations, so the file dialog must open in that same click. */

@@ -91,6 +91,8 @@ Reading asks for a 6-digit code sent to the tunnel's address (same limits as a s
 
 **Limits.** 10 files of up to 10 MB and 20,000 characters per delivery, 25 MB per delivery, 20 deliveries and 50 MB per tunnel, 100 open tunnels per workspace. A delivery whose upload was not finished is not shown and is removed within an hour.
 
+**Saving what arrived.** A member who has the tunnel's link in Vault can read it there, with the same code, and save a delivery's text as an entry: they choose a folder they hold and a template, and the lines of the text are placed into the template's fields by their labels for the member to check. The entry is then an ordinary one, encrypted with the folder's key. Files are not part of entries and are only downloaded. Which deliveries were already saved is remembered in that browser only.
+
 **Ending.** When the time is up (checked on every request and swept hourly) or when the member who opened it, or an admin, closes it, the deliveries, file pieces, codes, sessions and the sealed link are deleted. The row with its counters stays until dismissed.
 
 ## Revocation
