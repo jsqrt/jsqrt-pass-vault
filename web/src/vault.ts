@@ -49,6 +49,8 @@ export interface Tunnel {
   /** The link to hand to the sender, when this device can still open it. */
   link?: string; secret?: string;
 }
+/** A field as an entry shows it; `gone` marks a value whose field the template no longer has. */
+export type LiveField = Field & { gone?: boolean };
 export const SHARE_MAX_ENTRIES = 500;
 
 const uid = () => randomId(16);
@@ -214,9 +216,56 @@ export class Vault {
     const tv = v ? t.versions.find((x) => x.v === v) : t.versions[t.versions.length - 1];
     return { t, tv: tv ?? t.versions[t.versions.length - 1] };
   }
-  entryFields(e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>): Field[] {
+  /** The last definition a field had before it was removed from the template. */
+  pastField(t: Template, id: string): Field | undefined {
+    for (let i = t.versions.length - 1; i >= 0; i--) { const f = t.versions[i].fields.find((x) => x.id === id); if (f) return f; }
+    return undefined;
+  }
+  /**
+   * The fields an entry is shown and edited with: always the template as it is now, so a renamed field or a changed
+   * type (text → secret) applies to every entry at once, without anybody saving it again. A value whose field was
+   * removed from the template is not dropped: it follows as a `gone` field with the label and type it last had.
+   */
+  entryFields(e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>): LiveField[] {
+    const t = this.templates.get(e.templateId);
+    // a template this device does not have: nothing says which values are secrets, so all of them are hidden
+    if (!t) return Object.keys(e.values).map((id) => ({ id, label: id, type: 'secret', required: false } as Field));
+    const now = t.versions[t.versions.length - 1].fields;
+    const out: LiveField[] = [...now];
+    for (const id of Object.keys(e.values)) {
+      if (!e.values[id] || now.some((f) => f.id === id)) continue;
+      // an id no version knows is treated as a secret: hiding too much is the safe mistake
+      out.push({ ...(this.pastField(t, id) ?? { id, label: 'Removed field', type: 'secret' as const }), required: false, gone: true });
+    }
+    return out;
+  }
+  /** History: the fields of the version a revision was saved with, except that what is a secret today is hidden there too. */
+  fieldsAt(e: Pick<Entry, 'templateId' | 'templateVersion' | 'values'>): Field[] {
     const tpl = this.template(e.templateId, e.templateVersion);
-    return tpl ? tpl.tv.fields : Object.keys(e.values).map((id) => ({ id, label: id, type: 'text', required: false } as Field));
+    if (!tpl) return this.entryFields(e);
+    const now = this.template(e.templateId)!.tv.fields;
+    return tpl.tv.fields.map((f) => (now.find((x) => x.id === f.id)?.type === 'secret' ? { ...f, type: 'secret' as const } : f));
+  }
+  /** How many entries this device can read hold a value in each field of a template. */
+  fieldUse(templateId: string): Record<string, number> {
+    const n: Record<string, number> = {};
+    for (const e of this.entries.values()) if (e.templateId === templateId) for (const [id, x] of Object.entries(e.values)) if (x) n[id] = (n[id] ?? 0) + 1;
+    return n;
+  }
+  /**
+   * After a template changed: entries of it that are shared by email get their copies written again, so a field that
+   * became a secret is a secret for the outside reader too. Returns how many were rewritten.
+   */
+  async resyncShared(templateId: string) {
+    const tv = this.template(templateId)?.tv;
+    if (!tv) return 0;
+    let n = 0;
+    for (const e of [...this.entries.values()]) {
+      if (e.templateId !== templateId || !this.sharesOfEntry(e).length || !this.canOpen(e.folderId)) continue;
+      await this.saveEntry({ ...e, templateVersion: tv.v }, [`template v${tv.v}`]);
+      n++;
+    }
+    return n;
   }
 
   // ---------- sharing by email ----------

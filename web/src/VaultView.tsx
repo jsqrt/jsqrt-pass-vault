@@ -306,7 +306,8 @@ function EntryView({ v, e, refresh, onHistory, onShare, onMail }: { v: Vault; e:
   const st = v.effectiveStatus(e);
   const latest = v.template(e.templateId);
   const tname = latest?.t.name ?? 'Unknown template';
-  const outdated = latest && latest.tv.v > e.templateVersion;
+  const unfilled = fields.filter((f) => f.required && !e.values[f.id]);
+  const firstGone = fields.findIndex((f) => f.gone);
 
   const copyAll = () => {
     const lines = [e.title, ...fields.filter((f) => e.values[f.id]).map((f) => `${f.label}: ${e.values[f.id]}`)];
@@ -341,7 +342,7 @@ function EntryView({ v, e, refresh, onHistory, onShare, onMail }: { v: Vault; e:
         <span class={`chip ${st}`}><span class={`dot ${st}`} style={{ width: '6px', height: '6px' }} />{STATUS[st]}</span>
         {mailed.length > 0 && <button class="chip review" title="People outside the workspace can read this entry after a code sent to their email" onClick={() => onMail({ kind: 'entry', id: e.id })}><Icon n="warn" s={12} w={2} />Shared by email</button>}
         <span>{tname}</span><span aria-hidden="true">·</span><span>{statusNote}</span>
-        {outdated && <><span aria-hidden="true">·</span><button class="small" style={{ textDecoration: 'underline', color: 'var(--ink2)' }} onClick={() => go(`#/f/${e.folderId}/e/${e.id}/edit`)}>Template updated to v{latest!.tv.v} — review fields</button></>}
+        {unfilled.length > 0 && <><span aria-hidden="true">·</span><button class="small" style={{ textDecoration: 'underline', color: 'var(--ink2)' }} onClick={() => go(`#/f/${e.folderId}/e/${e.id}/edit`)}>The template now asks for {unfilled.map((f) => f.label).join(', ')} — fill in</button></>}
       </div>
       {seen.map((s) => (
         <div key={s.id} class="banner warn">
@@ -350,12 +351,14 @@ function EntryView({ v, e, refresh, onHistory, onShare, onMail }: { v: Vault; e:
         </div>
       ))}
       <div class="card" style={{ marginTop: '12px' }}>
-        {fields.map((f) => {
+        {fields.map((f, fi) => {
           const val = e.values[f.id] ?? '';
           const secret = f.type === 'secret';
           const shown = !secret || reveal[f.id];
           return (
-            <div class="frow" key={f.id}>
+            <Fragment key={f.id}>
+            {fi === firstGone && <div class="frow-sep" title="The template no longer has these fields. The values are kept until someone removes them in the editor.">No longer in the template</div>}
+            <div class={`frow${f.gone ? ' gone' : ''}`}>
               <span class="lab">{f.label}</span>
               {!val ? <span class="val empty">—</span>
                 : f.type === 'totp' ? <span class="val"><Totp seed={val} /></span>
@@ -367,6 +370,7 @@ function EntryView({ v, e, refresh, onHistory, onShare, onMail }: { v: Vault; e:
                 {val && <button class="ib sm" aria-label={`Copy ${f.label}`} onClick={async () => copyText(f.type === 'totp' ? await totp(val) : val, f.label)}><Icon n="copy" s={15} /></button>}
               </span>
             </div>
+            </Fragment>
           );
         })}
       </div>
@@ -388,8 +392,10 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
   if (!tpl) return <main class="main"><div class="empty-state">Create a template first (Templates in the sidebar).</div></main>;
   const fields = tpl.tv.fields;
   const missing = fields.filter((f) => f.required && !(values[f.id] ?? '').trim());
-  const oldFields = entry ? fieldsFor(v, entry) : [];
-  const dropped = entry ? oldFields.filter((f) => !fields.some((x) => x.id === f.id) && entry.values[f.id]) : [];
+  // Values whose field the template no longer has. They are saved as they are until the person moves or removes them.
+  const gone = entry ? fieldsFor(v, { templateId: tid, templateVersion: tpl.tv.v, values }).filter((f) => f.gone) : [];
+  const moveGone = (from: string, to: string) => { const n = { ...values, [to]: values[from] }; delete n[from]; setValues(n); };
+  const dropGone = (id: string) => { const n = { ...values }; delete n[id]; setValues(n); };
 
   const save = async () => {
     setBusy(true);
@@ -397,7 +403,7 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
       const changed: string[] = [];
       if (entry && entry.title !== title) changed.push('Title');
       for (const f of fields) if ((entry?.values[f.id] ?? '') !== (values[f.id] ?? '')) changed.push(f.label);
-      if (entry && entry.templateVersion !== tpl.tv.v) changed.push(`template v${tpl.tv.v}`);
+      if (entry) for (const id of Object.keys(entry.values)) if (entry.values[id] && !values[id] && !fields.some((f) => f.id === id)) changed.push(`removed “${v.pastField(tpl.t, id)?.label ?? 'field'}”`);
       if (entry && !changed.length) { go(`#/f/${folder.id}/e/${entry.id}`); return; }
       const clean = Object.fromEntries(Object.entries(values).filter(([, x]) => x !== ''));
       const id = await v.saveEntry({
@@ -418,7 +424,7 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
           placeholder="Entry name, e.g. Production FTP" aria-label="Entry name" value={title} onInput={(e) => setTitle((e.target as HTMLInputElement).value)} />
         {!entry ? (
           <div class="row wrap gap8">{templates.map((t) => <button key={t.id} class={`btn sm ${t.id === tid ? 'primary' : 'ghost'}`} onClick={() => setTid(t.id)}>{t.name}</button>)}</div>
-        ) : <span class="small muted">{tpl.t.name} · v{tpl.tv.v}{entry.templateVersion !== tpl.tv.v ? ` (was v${entry.templateVersion})` : ''}</span>}
+        ) : <span class="small muted">{tpl.t.name}</span>}
       </div>
       <div class="card" style={{ padding: '10px 14px' }}>
         {fields.map((f) => (
@@ -429,7 +435,7 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
             ) : (
               <div class="row gap8">
                 <input class={`input sq${['secret', 'host', 'port', 'totp'].includes(f.type) ? ' mono' : ''}`} aria-label={f.label} autoComplete="off" spellcheck={false}
-                  type={(f.type === 'secret' && !show[f.id] ? 'password' : f.type === 'port' ? 'number' : 'text') as any}
+                  type={(f.type === 'secret' && !show[f.id] ? 'password' : f.type === 'port' && /^\d*$/.test(values[f.id] ?? '') ? 'number' : 'text') as any}
                   placeholder={f.type === 'totp' ? 'Base32 seed' : ''} value={values[f.id] ?? ''} onInput={(e) => setValues({ ...values, [f.id]: (e.target as HTMLInputElement).value })} />
                 {f.type === 'secret' && <>
                   <button class="ib" aria-label={show[f.id] ? 'Hide' : 'Show'} onClick={() => setShow({ ...show, [f.id]: !show[f.id] })}><Icon n={show[f.id] ? 'eyeoff' : 'eye'} s={16} /></button>
@@ -441,7 +447,23 @@ function EntryEditor({ v, folder, entry, refresh }: { v: Vault; folder: Folder; 
         ))}
       </div>
       {genFor && <Generator onClose={() => setGenFor(null)} onUse={(p) => { setValues({ ...values, [genFor]: p }); setShow({ ...show, [genFor]: true }); }} />}
-      {dropped.length > 0 && <div class="banner warn">Fields no longer in the template: {dropped.map((f) => f.label).join(', ')}. Their values stay readable in history.</div>}
+      {gone.length > 0 && (
+        <div class="card col gap8" style={{ padding: '12px 14px' }} data-gone>
+          <span class="small muted" style={{ lineHeight: 1.5 }}>No longer in the template. These values stay in the entry until you move them into a field or remove them.</span>
+          {gone.map((f) => (
+            <div key={f.id} class="row wrap gap8" data-gone-field={f.label}>
+              <span class="small muted" style={{ width: '120px' }}>{f.label}</span>
+              <span class="grow mono small" style={{ overflowWrap: 'anywhere', minWidth: '80px' }}>{f.type === 'secret' && !show[f.id] ? '••••••••' : values[f.id]}</span>
+              {f.type === 'secret' && <button class="ib sm" aria-label={`${show[f.id] ? 'Hide' : 'Show'} ${f.label}`} onClick={() => setShow({ ...show, [f.id]: !show[f.id] })}><Icon n={show[f.id] ? 'eyeoff' : 'eye'} s={15} /></button>}
+              <select class="input sq" style={{ height: '32px', width: 'auto', fontSize: '12px' }} aria-label={`Move ${f.label} to`} value="" onChange={(e) => { const to = (e.target as HTMLSelectElement).value; if (to) moveGone(f.id, to); }}>
+                <option value="">Move to…</option>
+                {fields.map((x) => <option key={x.id} value={x.id}>{x.label}{values[x.id] ? ' (replaces its value)' : ''}</option>)}
+              </select>
+              <button class="btn sm ghost" aria-label={`Remove ${f.label}`} onClick={() => dropGone(f.id)}>Remove</button>
+            </div>
+          ))}
+        </div>
+      )}
       <div class="row" style={{ justifyContent: 'flex-end' }}>
         <button class="btn ghost" onClick={() => go(entry ? `#/f/${folder.id}/e/${entry.id}` : `#/f/${folder.id}`)}>Cancel</button>
         <button class="btn primary" disabled={busy || !title.trim() || missing.length > 0} title={missing.length ? `Required: ${missing.map((f) => f.label).join(', ')}` : ''} onClick={save}>{busy ? <span class="spinner" /> : entry ? 'Save' : 'Create entry'}</button>
@@ -511,7 +533,7 @@ function describe(r: Revision) {
 }
 function Snapshot({ v, r }: { v: Vault; r: Revision }) {
   const s = r.snapshot;
-  const fields = fieldsFor(v, s);
+  const fields = v.fieldsAt(s);
   const extra = Object.keys(s.values).filter((k) => !fields.some((f) => f.id === k));
   const [show, setShow] = useState(false);
   return (

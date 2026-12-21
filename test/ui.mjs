@@ -515,6 +515,59 @@ await step('template builder saves a new version', async () => {
   await toast(page, 'Template saved');
 });
 
+await step('a template change applies to existing entries at once, and a removed field keeps its value', async () => {
+  const tplRow = async (lbl) => {
+    await page.waitForFunction((l) => [...document.querySelectorAll('.trow input[aria-label="Field label"]')].some((e) => e.value === l), lbl);
+    const i = await page.locator('.trow input[aria-label="Field label"]').evaluateAll((els, l) => els.findIndex((e) => e.value === l), lbl);
+    if (i < 0) throw new Error(`no template field “${lbl}”`);
+    return page.locator('.trow', { has: page.locator('input[aria-label="Field label"]') }).nth(i);
+  };
+  const openTpl = async () => { await hash(page, '#/templates'); await page.getByRole('heading', { name: 'Templates' }).waitFor(); await page.locator('main').getByRole('button', { name: 'Web login', exact: true }).click(); };
+  const saveTpl = async () => { await page.getByRole('button', { name: /^Save as v\d+$/ }).click(); await toast(page, 'Template saved'); };
+  const openEntry = async () => { await label(page, 'Search').fill('site login'); await page.locator('.tree .tree-row', { hasText: 'Site login' }).first().click(); await page.getByRole('heading', { name: 'Site login' }).waitFor(); };
+  const frow = (lbl) => page.locator('.frow', { has: page.locator('.lab', { hasText: new RegExp(`^${lbl}$`) }) });
+
+  await openEntry();
+  ok((await frow('Username').locator('.val').innerText()) === 'root', 'before the change the Username is shown openly');
+
+  // text → secret: hidden in the entry without saving the entry again
+  await openTpl();
+  await (await tplRow('Username')).getByLabel('Field type').selectOption('secret');
+  await page.locator('[data-impact]', { hasText: '“Username” becomes a secret' }).waitFor();
+  await saveTpl();
+  await openEntry();
+  await page.getByRole('button', { name: 'Reveal Username' }).waitFor();
+  ok(!(await frow('Username').innerText()).includes('root'), 'after the type became secret the value is hidden in an entry nobody re-saved');
+
+  // a field is removed: the value stays in the entry, marked, and the editor keeps it on save
+  await openTpl();
+  await (await tplRow('Username')).getByRole('button', { name: 'Remove Username' }).click();
+  await page.locator('[data-impact]', { hasText: 'Removing “Username”' }).waitFor();
+  await saveTpl();
+  await openEntry();
+  await page.locator('.frow-sep', { hasText: 'No longer in the template' }).waitFor();
+  await page.getByRole('button', { name: 'Reveal Username' }).click();
+  ok((await frow('Username').locator('.val').innerText()) === 'root', 'the value of a removed field is still in the entry');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.locator('[data-gone-field="Username"]').waitFor();
+  await label(page, 'URL').fill('https://example.com/signin');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await toast(page, 'Saved');
+  await page.locator('.frow-sep').waitFor();
+  ok(await frow('Username').count() === 1, 'editing another field of the entry does not drop the removed field’s value');
+
+  // the field is put back: the value is in its place again
+  await openTpl();
+  await page.getByLabel('Put back a removed field').selectOption(await page.getByLabel('Put back a removed field').locator('option', { hasText: /^Username/ }).getAttribute('value'));
+  await (await tplRow('Username')).getByLabel('Field type').selectOption('text');
+  await saveTpl();
+  await openEntry();
+  ok((await page.locator('.frow-sep').count()) === 0 && (await frow('Username').locator('.val').innerText()) === 'root', 'putting the field back shows the value in place again');
+  await label(page, 'Search').fill('');
+  await hash(page, '#/templates'); // the next step starts from here
+  await page.getByRole('heading', { name: 'Templates' }).waitFor();
+});
+
 // ---- members: invite → register → key → second person unlocks
 let inviteLink = '', bobKey = '';
 await step('owner creates an invite and gets a link', async () => {

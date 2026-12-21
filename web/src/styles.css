@@ -106,6 +106,8 @@ h2.sub { margin: 0; font-size: 13px; font-weight: 600; }
 .card { border: 1px solid var(--line); border-radius: 18px; padding: 6px; }
 .frow { display: grid; grid-template-columns: 140px minmax(0, 1fr) auto; align-items: center; gap: 14px; min-height: 48px; padding: 6px 8px 6px 14px; border-radius: 12px; }
 .frow:hover { background: #FAFAFA; }
+.frow.gone .lab { text-decoration: line-through; text-decoration-color: #BDBDBD; }
+.frow-sep { margin: 6px 14px 2px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--mute); }
 .frow .act { opacity: 0; transition: opacity .15s ease; display: flex; gap: 2px; }
 .frow:hover .act, .frow:focus-within .act { opacity: 1; }
 @media (hover: none) { .frow .act { opacity: 1; } }
