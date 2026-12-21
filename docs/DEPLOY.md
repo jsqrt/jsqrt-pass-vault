@@ -7,7 +7,7 @@ This is how to run your own instance. The hosted instance at vault.jsqrt.com is 
 - A Cloudflare account with a zone for your domain.
 - A D1 database: `npx wrangler d1 create jsqrt-pass-vault`.
 - In `wrangler.jsonc`: put the new `database_id`, your hostname in `routes` and in `vars.APP_ORIGIN`, and your sender in `vars.MAIL_FROM`. If the instance moves to a new hostname, keep the old one in `routes` and list it in `vars.OLD_HOSTS`: requests to it are redirected, and key files made at the old address keep working because they pin the same server key. The values in the repository belong to the hosted instance.
-- Optional: a Resend account with your domain verified for sending. Without `RESEND_API_KEY` invites still work: the app shows the link to send by hand. Sharing by email with people outside the workspace needs it: the codes can only be mailed, so without the key that feature is not offered; the same goes for secure tunnels. The hourly cron trigger in `wrangler.jsonc` ends shares and tunnels that are past their time. Files sent through tunnels are stored in D1 (up to 50 MB per tunnel), so watch the database size if tunnels are used heavily.
+- Optional: email through Cloudflare Email Service, sent by the worker's `EMAIL` binding (no API key). Onboard the domain of `vars.MAIL_FROM` with `npx wrangler email sending enable <domain>` (it adds the SPF and DKIM records), put your sender address into `send_email[0].allowed_sender_addresses`, and keep `vars.MAIL_SEND` at `"1"`. Sending to addresses outside your account needs the Workers Paid plan; on Workers Free only verified destination addresses receive mail. If you do not set mail up, remove `MAIL_SEND`: invites still work (the app shows the link to send by hand), but sharing by email with people outside the workspace is not offered, because the codes can only be mailed; the same goes for secure tunnels. A workspace can send 200 emails a day (UTC) and the whole server 1,000, counted in the `mail_quota` table; set `vars.MAIL_DAILY_TOTAL` to change the server's number. Past the limit an invite or a link is shown to the member to hand over, and codes are not mailed until the next day. Do not put a provider that rewrites links for click tracking in front of these emails: the links carry one-time tokens and, after `#`, secrets that must not reach a server. The hourly cron trigger in `wrangler.jsonc` ends shares and tunnels that are past their time. Files sent through tunnels are stored in D1 (up to 50 MB per tunnel), so watch the database size if tunnels are used heavily.
 
 ## 2. Secrets
 
@@ -15,7 +15,7 @@ This is how to run your own instance. The hosted instance at vault.jsqrt.com is 
 npx wrangler login                       # or export CLOUDFLARE_API_TOKEN=…
 npm run gen:server-key > srv.json        # stderr prints the FINGERPRINT — publish it where your users can see it
 npx wrangler secret put SERVER_SIGNING_JWK < srv.json && rm srv.json
-npx wrangler secret put RESEND_API_KEY   # optional
+npx wrangler email sending enable example.com   # optional: your MAIL_FROM domain
 ```
 
 `SERVER_SIGNING_JWK` signs every API response, and every key file pins it. Rotating it invalidates every key file in every workspace — treat it as permanent and keep no copy outside the Worker secret.

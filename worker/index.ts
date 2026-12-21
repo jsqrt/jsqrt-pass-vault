@@ -2,7 +2,7 @@
 import {
   enc, dec, b64, unb64, sha256Hex, randomId, importVerifyKey, importSignKey, sign, verify, keyIdOf,
   reqString, resString, certString, GRACE_MS, INVITE_TTL_MS, REQ_SKEW_MS, type PubJwk,
-  shareAuthToken, openAsServer, SHARE_TTLS, SHARE_CODE_TTL_MS, SHARE_CODE_RESEND_MS, SHARE_CODE_TRIES, SHARE_SESSION_MS,
+  shareAuthToken, openAsServer, SHARE_TTLS, SHARE_CODE_TTL_MS, SHARE_CODE_RESEND_MS, MAIL_DAILY_PER_WS, MAIL_DAILY_TOTAL, SHARE_CODE_TRIES, SHARE_SESSION_MS,
   TUNNEL_CHUNK, TUNNEL_MAX_FILES, TUNNEL_FILE_MAX, TUNNEL_DROP_MAX, TUNNEL_TOTAL_MAX, TUNNEL_MAX_DROPS, TUNNEL_LABEL_MAX,
 } from '../shared/proto';
 
@@ -10,7 +10,9 @@ export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
   SERVER_SIGNING_JWK: string; // secret: private ECDSA P-256 JWK used to sign every API response
-  RESEND_API_KEY?: string;    // secret
+  EMAIL?: SendEmail;       // Cloudflare Email Service binding (wrangler.jsonc, send_email)
+  MAIL_SEND?: string;      // "1" when MAIL_FROM's domain is onboarded to Email Sending; anything else: no mail is sent
+  MAIL_DAILY_TOTAL?: string; // emails the whole server may send in a day (UTC); default in shared/proto.ts
   OTP_ECHO?: string;          // local development only: "1" returns a share's sign-in code in the response instead of mailing it
   MAIL_FROM: string;
   APP_ORIGIN: string;
@@ -158,30 +160,72 @@ const mailNote = (text: string) => `<p style="color:#6B6B6B;font-size:13px">${te
 const oneLine = (s: string) => s.replace(/[\r\n]+/g, ' ');
 
 /** Returns null when the email went out, otherwise why it did not (shown to the sender next to the manual link). */
-async function sendMail(env: Env, to: string, subject: string, html: string): Promise<string | null> {
-  if (!env.RESEND_API_KEY) return 'Email sending is not configured on this server.';
+const mailOn = (env: Env) => !!env.EMAIL && env.MAIL_SEND === '1';
+/** "Vault <vault@example.com>" → the address with its display name; a bare address stays a string. */
+export function mailFrom(s: string): string | { email: string; name: string } {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^<>\s]+)>\s*$/.exec(s);
+  return m ? (m[1] ? { email: m[2], name: m[1] } : m[2]) : s.trim();
+}
+/** The plain-text part of a message built with the helpers above: a button becomes "label: address". */
+export function mailText(html: string): string {
+  return html
+    .replace(/<a\s[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g, (_, href, label) => (label === href ? href : `${label}: ${href}`))
+    .replace(/<\/p>|<br\s*\/?>/g, '\n\n').replace(/<[^>]+>/g, '')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+/**
+ * Counts one email against the workspace's day and the server's day (UTC) and says why it may not go out.
+ * Anyone can create a workspace, and every workspace can mail addresses of its choosing, so without a ceiling the
+ * sender domain could be used to flood strangers. An email is counted when it is attempted, sent or not.
+ */
+async function mailOverLimit(env: Env, wsId: string): Promise<string | null> {
+  const day = new Date().toISOString().slice(0, 10);
+  const total = Math.max(1, Number(env.MAIL_DAILY_TOTAL) || MAIL_DAILY_TOTAL);
+  // the row is created or raised only while it is under the limit; no row back means the limit is reached
+  const take = (id: string, max: number) => env.DB.prepare(
+    'INSERT INTO mail_quota (ws_id,day,n) VALUES (?,?,1) ON CONFLICT(ws_id,day) DO UPDATE SET n = n + 1 WHERE n < ? RETURNING n').bind(id, day, max).first<any>();
+  if (!(await take(wsId, MAIL_DAILY_PER_WS))) return `${MAIL_LIMIT_NOTE} This workspace has sent its ${MAIL_DAILY_PER_WS} emails for today; the count starts again at 00:00 UTC.`;
+  if (!(await take('*', total))) return `${MAIL_LIMIT_NOTE} This server has sent all the emails it allows in a day; the count starts again at 00:00 UTC.`;
+  return null;
+}
+const MAIL_LIMIT_NOTE = 'The daily email limit is reached.';
+const MAIL_ERRORS: Record<string, string> = {
+  E_SENDER_DOMAIN_NOT_AVAILABLE: 'the sender domain is not set up for Email Sending in Cloudflare',
+  E_SENDER_DOMAIN_NOT_CONFIGURED: 'the sender domain is not set up for Email Sending in Cloudflare',
+  E_EMAIL_SENDING_NOT_READY: 'Email Sending is still being set up for the sender domain — try again in a few minutes',
+  E_SENDER_NOT_VERIFIED: 'the sender address is not allowed by this server’s mail binding',
+  E_RECIPIENT_PLAN_RESTRICTED: 'this Cloudflare plan only sends to verified addresses (Workers Paid sends to anyone)',
+  E_RECIPIENT_NOT_ALLOWED: 'this address is not allowed as a recipient',
+  E_RECIPIENT_SUPPRESSED: 'this address is on the suppression list after an earlier bounce or complaint',
+  E_RATE_LIMIT_EXCEEDED: 'too many emails in a short time — try again in a minute',
+  E_DAILY_LIMIT_EXCEEDED: 'the daily email limit is reached',
+  E_ACCOUNT_SUSPENDED: 'email sending is paused for this Cloudflare account',
+  E_DELIVERY_FAILED: 'the recipient’s mail server refused the message',
+};
+/**
+ * Sends through Cloudflare Email Service (the EMAIL binding): no API key, and the links in a message are delivered
+ * as written — nothing rewrites them for click tracking, which matters because they carry one-time tokens and secrets.
+ */
+async function sendMail(env: Env, wsId: string, to: string, subject: string, html: string): Promise<string | null> {
+  if (!mailOn(env)) return 'Email sending is not configured on this server.';
+  const over = await mailOverLimit(env, wsId);
+  if (over) return over;
   try {
-    const r = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject: oneLine(subject), html: mailBody(html) }),
-    });
-    if (r.ok) return null;
-    let msg = '';
-    try { msg = String((await r.json<any>())?.message ?? ''); } catch { /* not JSON */ }
-    console.error(`Resend refused an email: HTTP ${r.status} ${msg}`); // visible in `wrangler tail`
-    return `The email provider refused the message (HTTP ${r.status}${msg ? `: ${msg.slice(0, 200)}` : ''}).`;
-  } catch (e) {
-    console.error('Resend unreachable', e);
-    return 'The email provider could not be reached.';
+    await env.EMAIL!.send({ from: mailFrom(env.MAIL_FROM), to, subject: oneLine(subject), html: mailBody(html), text: mailText(html) });
+    return null;
+  } catch (e: any) {
+    const code = typeof e?.code === 'string' ? e.code : '';
+    console.error(`Email Service refused an email: ${code} ${e?.message ?? e}`); // visible in `wrangler tail`
+    return `The email was not sent: ${MAIL_ERRORS[code] ?? `the mail service failed${code ? ` (${code})` : ''}`}.`;
   }
 }
-const sendInviteEmail = (env: Env, to: string, link: string, inviter: string, workspace: string) => sendMail(env, to, `Your invite to ${workspace} on Vault`,
+const sendInviteEmail = (env: Env, wsId: string, to: string, link: string, inviter: string, workspace: string) => sendMail(env, wsId, to, `Your invite to ${workspace} on Vault`,
   `<p>${escHtml(inviter)} invited you to the Vault workspace “${escHtml(workspace)}”.</p>${mailButton(link, 'Accept invite')}${mailNote('The link works once and expires in 24 hours. After you register, the workspace owner will hand you your key file directly.')}`);
 
 // ---------- sharing by email: what ends a share, and what keeps its copies in step with the entries ----------
 const SHARE_MAX_SCOPES = 100, SHARE_MAX_ITEMS = 500, SHARE_MAX_ACTIVE = 300;
-const sharingReady = (env: Env) => !!env.RESEND_API_KEY || env.OTP_ECHO === '1';
+const sharingReady = (env: Env) => mailOn(env) || env.OTP_ECHO === '1';
 
 /** Ending a share removes everything a guest could still be served; the view counters stay, without ciphertext. */
 function endShareStmts(db: D1Database, id: string, reason: 'revoked' | 'expired' | 'deleted'): D1PreparedStatement[] {
@@ -575,7 +619,7 @@ route('POST', '/api/invites', true, async (c) => {
     .bind(await sha256Hex(token), ws(c), email, b.role, JSON.stringify(scopes), c.me!.userId, now(), now() + INVITE_TTL_MS).run();
   const link = `${c.env.APP_ORIGIN}/#/invite/${token}`;
   const wsName = (await c.env.DB.prepare('SELECT name FROM workspaces WHERE id=?').bind(ws(c)).first<any>())!.name;
-  const mailError = await sendInviteEmail(c.env, email, link, c.me!.name, wsName);
+  const mailError = await sendInviteEmail(c.env, ws(c), email, link, c.me!.name, wsName);
   await audit(c, 'invite.create', email);
   return { ok: true, sent: !mailError, link: mailError ? link : null, mailError };
 });
@@ -751,7 +795,7 @@ route('POST', '/api/shares', true, async (c) => {
   const me = c.me!, link = shareLink(c.env, b.id, b.secret);
   const wsName = (await db.prepare('SELECT name FROM workspaces WHERE id=?').bind(ws(c)).first<any>())!.name;
   const until = new Date(t + ttl).toUTCString();
-  const mailError = await sendMail(c.env, email, `${me.name} shared ${items.length === 1 ? 'a password' : `${items.length} passwords`} with you on Vault`,
+  const mailError = await sendMail(c.env, ws(c), email, `${me.name} shared ${items.length === 1 ? 'a password' : `${items.length} passwords`} with you on Vault`,
     `<p>${escHtml(me.name)} from “${escHtml(wsName)}” shared ${items.length === 1 ? 'an entry' : `${items.length} entries`} with you.</p>${mailButton(link, 'Open')}`
     + mailNote(`You will be asked for a 6-digit code, sent to this address each time you open the link. Access ends on ${until}. Keep this email private: together with your mailbox it is all that is needed to read what was shared.`));
   await audit(c, 'share.create', `${b.id}:${email}`);
@@ -811,10 +855,10 @@ route('POST', '/api/share/code', false, async (c) => {
   await db.prepare('INSERT OR REPLACE INTO share_codes (share_id,code_hash,sent_at,expires_at,tries) VALUES (?,?,?,?,0)')
     .bind(s.id, await sha256Hex(`${s.id}|${code}`), t, t + SHARE_CODE_TTL_MS).run();
   if (c.env.OTP_ECHO === '1') return { ok: true, echo: code };
-  const err = await sendMail(c.env, s.email, `${code} is your Vault code`,
+  const err = await sendMail(c.env, s.ws_id, s.email, `${code} is your Vault code`,
     `<p>Your code to open what ${escHtml(s.by_name ?? 'a Vault member')} shared with you:</p><p style="font-size:28px;font-weight:600;letter-spacing:4px;font-family:ui-monospace,monospace">${code}</p>`
     + mailNote('It works once, for 10 minutes. If you did not ask for it, somebody has your link: tell the person who shared it with you.'));
-  if (err) { await db.prepare('DELETE FROM share_codes WHERE share_id=?').bind(s.id).run(); fail(502, 'The code could not be sent — try again in a minute'); }
+  if (err) { await db.prepare('DELETE FROM share_codes WHERE share_id=?').bind(s.id).run(); fail(err.startsWith(MAIL_LIMIT_NOTE) ? 429 : 502, err.startsWith(MAIL_LIMIT_NOTE) ? 'No more codes can be emailed today — try again tomorrow, or ask the person who gave you this link' : 'The code could not be sent — try again in a minute'); }
   return { ok: true };
 });
 
@@ -921,13 +965,13 @@ route('POST', '/api/tunnels', true, async (c) => {
   } catch (e) { console.error(e); fail(409, 'Could not open the tunnel — try again'); }
   const until = new Date(t + ttl).toUTCString(), about = label ? ` (“${escHtml(label)}”)` : '';
   // The address that will read gets the link, so it can open what arrives; the sender's copy goes out only if asked.
-  const mailError = await sendMail(c.env, email, `A secure tunnel to ${email} is open`,
+  const mailError = await sendMail(c.env, ws(c), email, `A secure tunnel to ${email} is open`,
     `<p>${escHtml(me.name)} opened a secure tunnel${about}. What is sent into it can be read only from this address.</p>${mailButton(tunnelLink(c.env, b.id, b.secret, true), 'Open what was sent')}`
     + `<p>The link to give to the person who will send: <a href="${tunnelLink(c.env, b.id, b.secret)}">${tunnelLink(c.env, b.id, b.secret)}</a></p>`
     + mailNote(`Reading asks for a 6-digit code, sent to this address each time. The tunnel closes on ${until} and what it holds is deleted then.`));
   let clientMailError: string | null = null;
   if (b.clientEmail) {
-    clientMailError = await sendMail(c.env, b.clientEmail, `${me.name} asks you to send access details securely`,
+    clientMailError = await sendMail(c.env, ws(c), b.clientEmail, `${me.name} asks you to send access details securely`,
       `<p>${escHtml(me.name)} asks you to send passwords, access details or files${about} through a secure tunnel. Only ${escHtml(email)} can read what you send.</p>${mailButton(tunnelLink(c.env, b.id, b.secret), 'Open the tunnel')}`
       + mailNote(`Everything is encrypted in your browser before it leaves your device. The tunnel is open until ${until}.`));
   }
@@ -984,7 +1028,7 @@ async function dropArrived(c: Ctx, t: any, dropId: string) {
     c.env.DB.prepare('UPDATE tunnels SET drops_total = drops_total + 1 WHERE id=?').bind(t.id),
   ]);
   await guestAudit(c, t.ws_id, 'tunnel.drop', t.id);
-  await sendMail(c.env, t.email, `Something arrived in your secure tunnel`,
+  await sendMail(c.env, t.ws_id, t.email, `Something arrived in your secure tunnel`,
     `<p>New data was sent into the tunnel${t.label ? ` “${escHtml(t.label)}”` : ''} opened by ${escHtml(t.by_name ?? 'a Vault member')}.</p>`
     + `<p>Open it with the link from the email “A secure tunnel to ${escHtml(t.email)} is open”, or copy that link in Vault under Secure tunnels.</p>`
     + mailNote(`It stays readable until ${new Date(t.expires_at).toUTCString()}.`));
@@ -1041,10 +1085,10 @@ route('POST', '/api/tunnel/code', false, async (c) => {
   await db.prepare('INSERT OR REPLACE INTO tunnel_codes (tunnel_id,code_hash,sent_at,expires_at,tries) VALUES (?,?,?,?,0)')
     .bind(t.id, await sha256Hex(`${t.id}|${code}`), at, at + SHARE_CODE_TTL_MS).run();
   if (c.env.OTP_ECHO === '1') return { ok: true, echo: code };
-  const err = await sendMail(c.env, t.email, `${code} is your Vault code`,
+  const err = await sendMail(c.env, t.ws_id, t.email, `${code} is your Vault code`,
     `<p>Your code to read what was sent into your secure tunnel:</p><p style="font-size:28px;font-weight:600;letter-spacing:4px;font-family:ui-monospace,monospace">${code}</p>`
     + mailNote('It works once, for 10 minutes. If you did not ask for it, somebody else has the tunnel link and tried to read: nothing was shown to them.'));
-  if (err) { await db.prepare('DELETE FROM tunnel_codes WHERE tunnel_id=?').bind(t.id).run(); fail(502, 'The code could not be sent — try again in a minute'); }
+  if (err) { await db.prepare('DELETE FROM tunnel_codes WHERE tunnel_id=?').bind(t.id).run(); fail(err.startsWith(MAIL_LIMIT_NOTE) ? 429 : 502, err.startsWith(MAIL_LIMIT_NOTE) ? 'No more codes can be emailed today — try again tomorrow, or ask the person who gave you this link' : 'The code could not be sent — try again in a minute'); }
   return { ok: true };
 });
 
@@ -1185,5 +1229,6 @@ export default {
     await env.DB.prepare('DELETE FROM share_codes WHERE expires_at < ?').bind(now()).run();
     await expireTunnels(env.DB);
     await sweepTunnels(env.DB);
+    await env.DB.prepare('DELETE FROM mail_quota WHERE day < ?').bind(new Date(now() - 7 * 86400000).toISOString().slice(0, 10)).run();
   },
 };

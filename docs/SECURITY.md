@@ -71,7 +71,7 @@ The link is `…/#/s/<share id>.<link secret>`. The guest's browser keeps the se
 | the database and the server key | no: needs the link secret, which is not stored |
 | the link alone (forwarded, leaked) | no: needs a code from the mailbox |
 | the recipient's mailbox | **yes**: it holds the link and receives the codes |
-| the mail provider (Resend) or the running server | **yes**: the link passes through them when it is sent |
+| the mail provider (Cloudflare Email Service) or the running server | **yes**: the link passes through them when it is sent |
 
 So this is one factor, control of the mailbox, plus a server-side gate; it is not zero-knowledge and not two-factor. When the server cannot send email the link is returned to the sharer instead, and passing it on through another channel makes the mailbox alone insufficient.
 

@@ -17,6 +17,8 @@ if (!existsSync('.dev.vars') || !readFileSync('.dev.vars', 'utf8').includes('SER
 }
 // Sharing by email needs a way to deliver codes; locally they are returned in the response instead of mailed.
 if (!readFileSync('.dev.vars', 'utf8').includes('OTP_ECHO=')) writeFileSync('.dev.vars', readFileSync('.dev.vars', 'utf8').trimEnd() + '\nOTP_ECHO=1\n');
+// No mail from a test run: wrangler.jsonc turns sending on for the deployed worker, .dev.vars overrides it here.
+if (!readFileSync('.dev.vars', 'utf8').includes('MAIL_SEND=')) writeFileSync('.dev.vars', readFileSync('.dev.vars', 'utf8').trimEnd() + '\nMAIL_SEND=0\n');
 if (run(['wrangler', 'd1', 'migrations', 'apply', 'jsqrt-pass-vault', '--local']).status !== 0) process.exit(1);
 if (run(['vite', 'build']).status !== 0) process.exit(1); // the server serves ./dist: always test the current source
 

@@ -108,7 +108,7 @@ ok(gv.template(ftp.id, 1)!.tv.fields.some((x) => x.label === 'Username') && gv.t
 
 // ---- invite → register → owner generates key
 const inv = await gv.invite('bob@example.com', 'editor', [clients]);
-ok(inv.link && !inv.sent, 'invite without Resend returns a link');
+ok(inv.link && !inv.sent, 'invite without mail set up returns a link');
 const token = inv.link.split('/').pop();
 api.setIdentity(null);
 const chk = await api.call('GET', `/api/invite/check?t=${token}`, undefined, { auth: false });
@@ -174,7 +174,7 @@ const payrollEarly = await gv.createFolder('Old payroll', finance); await gv.loa
   await rejects(gv.createShare('folder', atlantic, 'client@example.org', 'forever' as any), 'a share without an end is refused', /how long/);
   await rejects(gv.createShare('folder', atlantic, 'not-an-address', '7d'), 'a share needs an email address', /Bad share/);
   const made = await gv.createShare('folder', atlantic, 'Client@Example.org', '7d');
-  ok(made.link && !made.sent && made.expiresAt > Date.now() + 6 * 86400000, 'without Resend the link comes back to the sharer; the share lasts 7 days');
+  ok(made.link && !made.sent && made.expiresAt > Date.now() + 6 * 86400000, 'without mail set up the link comes back to the sharer; the share lasts 7 days');
   await gv.load();
   const sh = gv.shares[0];
   ok(gv.shares.length === 1 && sh.email === 'client@example.org' && sh.key && sh.scopes.length === 2 && gv.sharesOfEntry(gv.entries.get(eid)!).length === 1 && gv.sharesOfFolder(gv.folders.get(hosting)!).length === 1,
@@ -492,7 +492,10 @@ await rejects(api.call('GET', '/api/sync'), 'blocked owner key is refused', /blo
 // ---- the old hostname redirects to the new one, keeping path and query (vars.OLD_HOSTS)
 {
   // wrangler dev rewrites every request to the first route's host, so the decision is tested directly.
-  const { movedTo } = await import('../worker/index');
+  const { movedTo, mailFrom, mailText } = await import('../worker/index');
+  ok(JSON.stringify(mailFrom('Vault <vault@jsqrt.com>')) === '{"email":"vault@jsqrt.com","name":"Vault"}' && mailFrom(' a@b.co ') === 'a@b.co', 'the sender is read as a name with an address, or a bare address');
+  ok(mailText('<p>A &#38; B invited you.</p><p><a href="https://vault.jsqrt.com/#/invite/tok_1" style="x">Accept invite</a></p><p style="c">Works once.</p>') === 'A & B invited you.\n\nAccept invite: https://vault.jsqrt.com/#/invite/tok_1\n\nWorks once.', 'the plain-text part of an email keeps the link exactly as written');
+  ok(mailText('<p>Link: <a href="https://v.example/#/t/a.b">https://v.example/#/t/a.b</a></p>') === 'Link: https://v.example/#/t/a.b', 'a link shown as its own address is written once');
   const env = { OLD_HOSTS: 'pass.jsqrt.com', APP_ORIGIN: 'https://vault.jsqrt.com' };
   const r = movedTo(new URL('https://pass.jsqrt.com/some/page?x=1'), 'GET', env);
   ok(r?.status === 301 && r.location === 'https://vault.jsqrt.com/some/page?x=1', `old hostname redirects with path and query (${r?.status} → ${r?.location})`);

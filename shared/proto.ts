@@ -82,6 +82,9 @@ export const SHARE_CODE_TTL_MS = 10 * 60 * 1000;
 export const SHARE_CODE_RESEND_MS = 30 * 1000;
 export const SHARE_CODE_TRIES = 5;
 export const SHARE_SESSION_MS = 5 * 60 * 1000;
+/** Emails per day (UTC): one workspace, and the whole server unless the MAIL_DAILY_TOTAL variable says otherwise. */
+export const MAIL_DAILY_PER_WS = 200;
+export const MAIL_DAILY_TOTAL = 1000;
 /** Field types whose value a guest gets only on request, one counted request per field. */
 export const isSecretType = (t: string) => t === 'secret' || t === 'totp';
 

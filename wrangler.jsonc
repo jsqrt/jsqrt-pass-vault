@@ -30,10 +30,16 @@
     { "name": "RL_GENERAL", "namespace_id": "4101", "simple": { "limit": 150, "period": 10 } },
     { "name": "RL_SENSITIVE", "namespace_id": "4102", "simple": { "limit": 10, "period": 60 } }
   ],
+  // Cloudflare Email Service. The binding may only send from the app's own address; the domain of MAIL_FROM
+  // has to be onboarded first: `npx wrangler email sending enable <domain>` (docs/DEPLOY.md).
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["vault@jsqrt.com"] }],
   "vars": {
     "APP_ORIGIN": "https://vault.jsqrt.com",
     "OLD_HOSTS": "pass.jsqrt.com",
-    "MAIL_FROM": "Vault <vault@jsqrt.com>"
+    "MAIL_FROM": "Vault <vault@jsqrt.com>",
+    // "1": mail is sent. Remove it (or set "0") on a server whose domain is not onboarded to Email Sending:
+    // invites then come back as a link to hand over, and sharing by email and tunnels are not offered.
+    "MAIL_SEND": "1"
   },
   // Ends shares by email that are past their time (worker/index.ts, scheduled).
   "triggers": { "crons": ["17 * * * *"] },
