@@ -88,7 +88,12 @@ export function Members({ v, refresh }: { v: Vault; refresh: () => Promise<void>
         {invites.length > 0 && (
           <div class="col gap4">
             <h2 class="sub" style={{ padding: '0 4px 4px' }}>Pending invites</h2>
-            {invites.map((i) => <div key={i.email} class="list-row"><span class="avatar">{initials(i.email)}</span><span class="grow">{i.email} <span class="small muted">· {i.role}</span></span><span class="small muted">expires in {left(i.expires_at - Date.now())}</span></div>)}
+            {invites.map((i) => (
+              <div key={`${i.email}:${i.created_at}`} class="list-row" data-invite={i.email}>
+                <span class="avatar">{initials(i.email)}</span><span class="grow">{i.email} <span class="small muted">· {i.role}</span></span><span class="small muted">expires in {left(i.expires_at - Date.now())}</span>
+                <button class="btn sm ghost" onClick={async () => { if (!confirm(`Withdraw the invite for ${i.email}? Its link stops working.`)) return; try { await v.revokeInvite(i.email, i.created_at); toast('Invite withdrawn'); await load(); } catch (e) { toast(errMsg(e), true); await load(); } }}>Withdraw</button>
+              </div>
+            ))}
           </div>
         )}
         <ShareOverview v={v} refresh={refresh} />

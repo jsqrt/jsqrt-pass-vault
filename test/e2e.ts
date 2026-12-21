@@ -407,6 +407,17 @@ const payrollEarly = await gv.createFolder('Old payroll', finance); await gv.loa
   ok((await gv.loadTunnels()).length === 0, 'ended tunnels can be dismissed');
 }
 
+// ---- an invite can be withdrawn before it is used
+{
+  const tok = (await gv.invite('dave@example.com', 'editor', [])).link.split('/').pop();
+  const row = (await gv.invites()).find((i: any) => i.email === 'dave@example.com');
+  await gv.revokeInvite('dave@example.com', row.created_at);
+  const after = await api.call('GET', `/api/invite/check?t=${tok}`, undefined, { auth: false });
+  ok(!after.valid && !(await gv.invites()).some((i: any) => i.email === 'dave@example.com'), 'a withdrawn invite is gone from the list and its link no longer validates');
+  await rejects(api.call('POST', '/api/invite/redeem', { token: tok, name: 'Dave' }, { auth: false }), 'a withdrawn invite cannot be used to register', /invalid|expired/i);
+  await rejects(gv.revokeInvite('dave@example.com', row.created_at), 'withdrawing it twice is refused', /already used or withdrawn/);
+}
+
 // ---- a second invite for someone who already registered is not burned
 const carol1 = (await gv.invite('carol@example.com', 'editor', [])).link.split('/').pop();
 const carol2 = (await gv.invite('carol@example.com', 'editor', [])).link.split('/').pop();

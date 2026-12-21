@@ -611,6 +611,7 @@ export class Vault {
   }
 
   // ---------- members (owner) ----------
+  revokeInvite(email: string, createdAt: number) { return call('POST', '/api/invites/revoke', { email, createdAt }); }
   async invite(email: string, role: 'admin' | 'editor', folderIds: string[]) {
     const scopes = new Set<string>();
     for (const f of folderIds) for (const s of this.folderScopesWithChildren(f)) scopes.add(s);

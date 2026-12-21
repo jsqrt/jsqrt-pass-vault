@@ -630,6 +630,17 @@ route('GET', '/api/invites', true, async (c) => {
   return { invites: r.results };
 });
 
+/** Withdraws an invite nobody used yet: its link stops working at once. Named by address and creation time, the token is never stored. */
+route('POST', '/api/invites/revoke', true, async (c) => {
+  need(c, 'owner');
+  const b = json(c);
+  if (!emailOk(b.email) || !Number.isInteger(b.createdAt)) fail(400, 'Bad invite');
+  const r = await c.env.DB.prepare('DELETE FROM invites WHERE ws_id=? AND email=? AND created_at=? AND used_at IS NULL').bind(ws(c), b.email.toLowerCase(), b.createdAt).run();
+  if (!r.meta.changes) fail(404, 'This invite was already used or withdrawn');
+  await audit(c, 'invite.revoke', b.email.toLowerCase());
+  return { ok: true };
+});
+
 route('POST', '/api/keys', true, async (c) => {
   need(c, 'owner');
   const b = json(c);
